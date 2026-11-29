@@ -22,6 +22,9 @@
 	// "runServices": [],
 	// Uncomment the next line if you want to keep your containers running after VS Code shuts down.
 	// "shutdownAction": "none",
+	// Runs on the host before docker compose up: the "oscar" network is external
+	// (shared with the Flutter devcontainer), so compose will not create it.
+	"initializeCommand": "docker network inspect oscar >/dev/null 2>&1 || docker network create oscar",
 	// Uncomment the next line to run commands after the container is created.
 	"postCreateCommand": "make install",
 	// Configure tool-specific properties.
