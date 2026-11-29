@@ -72,6 +72,10 @@ make extract_translations / compile_translations
 - black formatting; pylint config in `pylintrc` (code often uses targeted `# pylint: disable=...` comments). flake8/isort settings in `setup.cfg`.
 - User-facing strings are translated with `gettext_lazy as _`.
 
+## Plans
+
+Plans live in `.claude/plans/` (`plansDirectory` in `.claude/settings.json`) and are committed. Each file name starts with a 3-digit order number, then a short kebab-case subject: `001-oscardropship-fonctionnalites.md`, `002-…`. The next number is the highest one in the folder plus one. Plan mode picks a random name: once the plan is approved, rename the file (`git mv`) to that pattern.
+
 ## Flutter web app (/app/)
 
 The app's web build is served by the host nginx from `/srv/oscar/app/` (copied with `rsync -a --delete build/web/ <server>:/srv/oscar/app/`), on the same origin as the API. The host site file (`/etc/nginx/sites-enabled/khafadropshipping`, not in this repo; `docker/prod/nginx-host.conf.example` is the older template) has, in the HTTPS `server` block before `location /`:
