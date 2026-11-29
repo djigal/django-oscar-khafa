@@ -11,6 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from oscar.apps.catalogue.categories import create_from_breadcrumbs
+from oscar.apps.order.exceptions import InvalidOrderStatus
 from oscar.core.loading import get_model
 from oscar.test.basket import add_product
 from oscar.test.factories import (
@@ -376,6 +377,57 @@ class UserDetailsTest(TestCase):
             [(line["title"], line["quantity"]) for line in lines], [("Linen Shirt", 2)]
         )
         self.assertEqual(other_lines, [])
+
+
+class OrderStatusPipelineTest(TestCase):
+    """Orders go Pending -> Being processed -> Shipped -> Received, lines follow"""
+
+    def setUp(self):
+        self.user = User.objects.create_user("jdoe", "jdoe@example.com", "s3cret-pass")
+        basket = BasketFactory()
+        add_product(basket, Decimal("12.00"), 2, create_product(title="Linen Shirt"))
+        self.order = create_order(user=self.user, basket=basket)
+
+    def line_statuses(self):
+        return [line.status for line in self.order.lines.all()]
+
+    def test_order_is_shipped_then_received_and_its_lines_follow(self):
+        self.assertEqual(self.order.status, "Pending")
+        for status in ("Being processed", "Shipped", "Received"):
+            self.order.set_status(status)
+            self.order.refresh_from_db()
+            self.assertEqual(self.order.status, status)
+            self.assertEqual(self.line_statuses(), [status])
+        self.assertEqual(self.order.available_statuses(), ())
+
+    def test_a_shipped_order_can_still_be_cancelled(self):
+        self.order.set_status("Being processed")
+        self.order.set_status("Shipped")
+        self.assertIn("Cancelled", self.order.available_statuses())
+        self.order.set_status("Cancelled")
+        self.assertEqual(self.line_statuses(), ["Cancelled"])
+
+    def test_complete_is_no_longer_offered(self):
+        self.order.set_status("Being processed")
+        self.assertEqual(self.order.available_statuses(), ("Shipped", "Cancelled"))
+        with self.assertRaises(InvalidOrderStatus):
+            self.order.set_status("Complete")
+
+    def test_lines_left_pending_by_older_orders_follow_too(self):
+        # Before the line pipeline existed, the cascade left every line Pending
+        self.order.status = "Being processed"
+        self.order.save()
+        self.order.set_status("Shipped")
+        self.assertEqual(self.line_statuses(), ["Shipped"])
+
+    def test_the_app_reads_the_new_status(self):
+        token = Token.objects.create(user=self.user)
+        self.order.set_status("Being processed")
+        self.order.set_status("Shipped")
+        orders = self.client.get(
+            reverse("order-list"), HTTP_AUTHORIZATION=f"Token {token.key}"
+        ).json()
+        self.assertEqual([o["status"] for o in orders], ["Shipped"])
 
 
 class ProductReviewApiTest(TestCase):

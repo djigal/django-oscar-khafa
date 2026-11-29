@@ -492,10 +492,15 @@ KHAFA_SHIPPING_CHARGE = env('KHAFA_SHIPPING_CHARGE', default='10.00')
 OSCAR_INITIAL_ORDER_STATUS = 'Pending'
 OSCAR_INITIAL_LINE_STATUS = 'Pending'
 
-# This dict defines the new order statuses than an order can move to
+# This dict defines the new order statuses than an order can move to:
+# Pending -> Being processed -> Shipped -> Received, Cancelled until received.
+# 'Complete' is the former last status: no longer offered, kept so that the
+# orders already in it stay valid (the app shows it as delivered, like Received).
 OSCAR_ORDER_STATUS_PIPELINE = {
     'Pending': ('Being processed', 'Cancelled',),
-    'Being processed': ('Complete', 'Cancelled',),
+    'Being processed': ('Shipped', 'Cancelled',),
+    'Shipped': ('Received', 'Cancelled',),
+    'Received': (),
     'Cancelled': (),
     'Complete': (),
 }
@@ -504,8 +509,20 @@ OSCAR_ORDER_STATUS_PIPELINE = {
 # is changed
 OSCAR_ORDER_STATUS_CASCADE = {
     'Being processed': 'Being processed',
+    'Shipped': 'Shipped',
+    'Received': 'Received',
     'Cancelled': 'Cancelled',
-    'Complete': 'Shipped',
+}
+
+# Statuses a line can move to. Without it the cascade above changes no line.
+# A line may skip steps so that the lines of older orders, left 'Pending' while
+# this pipeline did not exist, follow their order.
+OSCAR_LINE_STATUS_PIPELINE = {
+    'Pending': ('Being processed', 'Shipped', 'Received', 'Cancelled',),
+    'Being processed': ('Shipped', 'Received', 'Cancelled',),
+    'Shipped': ('Received', 'Cancelled',),
+    'Received': (),
+    'Cancelled': (),
 }
 
 # Sorl
