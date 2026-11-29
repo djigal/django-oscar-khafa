@@ -300,7 +300,8 @@ INSTALLED_APPS = [
     'oscar.apps.basket.apps.BasketConfig',
     'oscar.apps.payment.apps.PaymentConfig',
     'oscar.apps.offer.apps.OfferConfig',
-    'oscar.apps.order.apps.OrderConfig',
+    # forked: atomic status changes, lines follow their order (apps/order/models.py)
+    'apps.order.apps.OrderConfig',
     'oscar.apps.customer.apps.CustomerConfig',
     'oscar.apps.search.apps.SearchConfig',
     'oscar.apps.voucher.apps.VoucherConfig',
@@ -493,13 +494,15 @@ OSCAR_INITIAL_ORDER_STATUS = 'Pending'
 OSCAR_INITIAL_LINE_STATUS = 'Pending'
 
 # This dict defines the new order statuses than an order can move to:
-# Pending -> Being processed -> Shipped -> Received, Cancelled until received.
+# Pending -> Being processed -> Shipped -> Received, Cancelled until shipped
+# (cancelling a shipped order would neither refund the payment nor bring the
+# goods back).
 # 'Complete' is the former last status: no longer offered, kept so that the
 # orders already in it stay valid (the app shows it as delivered, like Received).
 OSCAR_ORDER_STATUS_PIPELINE = {
     'Pending': ('Being processed', 'Cancelled',),
     'Being processed': ('Shipped', 'Cancelled',),
-    'Shipped': ('Received', 'Cancelled',),
+    'Shipped': ('Received',),
     'Received': (),
     'Cancelled': (),
     'Complete': (),
@@ -516,11 +519,13 @@ OSCAR_ORDER_STATUS_CASCADE = {
 
 # Statuses a line can move to. Without it the cascade above changes no line.
 # A line may skip steps so that the lines of older orders, left 'Pending' while
-# this pipeline did not exist, follow their order.
+# this pipeline did not exist, follow their order. On top of it, a line only
+# ever moves to the status its order cascades to (Line.available_statuses in
+# apps/order/models.py): never ahead of its order, also from the dashboard.
 OSCAR_LINE_STATUS_PIPELINE = {
     'Pending': ('Being processed', 'Shipped', 'Received', 'Cancelled',),
     'Being processed': ('Shipped', 'Received', 'Cancelled',),
-    'Shipped': ('Received', 'Cancelled',),
+    'Shipped': ('Received',),
     'Received': (),
     'Cancelled': (),
 }
