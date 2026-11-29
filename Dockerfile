@@ -13,11 +13,11 @@ RUN chown -R django /app
 
 WORKDIR /app
 
-RUN make install
+RUN make install VENV=
 
 USER django
 
-RUN make build_sandbox
+RUN make build_sandbox VENV=
 
 RUN cp --remove-destination /app/src/oscar/static/oscar/img/image_not_found.jpg /app/sandbox/public/media/
 
