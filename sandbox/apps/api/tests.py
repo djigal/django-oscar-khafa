@@ -2,17 +2,18 @@ import shutil
 import tempfile
 from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
-from django.utils import timezone
+from django.utils import timezone, translation
 
 from oscar.apps.catalogue.categories import create_from_breadcrumbs
-from oscar.apps.order.exceptions import InvalidOrderStatus
-from oscar.core.loading import get_model
+from oscar.core.loading import get_class, get_classes, get_model
 from oscar.test.basket import add_product
 from oscar.test.factories import (
     BasketFactory,
@@ -31,6 +32,10 @@ from rest_framework.authtoken.models import Token
 
 User = get_user_model()
 ProductReview = get_model("reviews", "ProductReview")
+InvalidOrderStatus, InvalidLineStatus = get_classes(
+    "order.exceptions", ["InvalidOrderStatus", "InvalidLineStatus"]
+)
+order_line_status_changed = get_class("order.signals", "order_line_status_changed")
 
 
 class AuthTokenTest(TestCase):
@@ -400,12 +405,95 @@ class OrderStatusPipelineTest(TestCase):
             self.assertEqual(self.line_statuses(), [status])
         self.assertEqual(self.order.available_statuses(), ())
 
-    def test_a_shipped_order_can_still_be_cancelled(self):
+    def test_a_shipped_order_can_no_longer_be_cancelled(self):
+        # nothing would refund the payment nor bring the goods back
         self.order.set_status("Being processed")
         self.order.set_status("Shipped")
-        self.assertIn("Cancelled", self.order.available_statuses())
+        self.assertEqual(self.order.available_statuses(), ("Received",))
+        with self.assertRaises(InvalidOrderStatus):
+            self.order.set_status("Cancelled")
+        self.assertEqual(self.line_statuses(), ["Shipped"])
+
+    def test_an_order_being_processed_can_be_cancelled_with_its_lines(self):
+        self.order.set_status("Being processed")
         self.order.set_status("Cancelled")
         self.assertEqual(self.line_statuses(), ["Cancelled"])
+
+    def test_a_line_never_gets_ahead_of_its_order(self):
+        line = self.order.lines.get()
+        self.assertEqual(line.available_statuses(), ())
+        with self.assertRaises(InvalidLineStatus):
+            line.set_status("Received")
+        self.order.set_status("Being processed")
+        self.assertEqual(self.order.lines.get().available_statuses(), ())
+
+    def test_a_lagging_line_can_only_catch_up_with_its_order(self):
+        # lines left Pending by the former settings
+        self.order.status = "Shipped"
+        self.order.save()
+        line = self.order.lines.get()
+        self.assertEqual(line.available_statuses(), ("Shipped",))
+        line.set_status("Shipped")
+        self.assertEqual(self.line_statuses(), ["Shipped"])
+
+    def test_the_lines_of_a_final_order_cannot_be_changed(self):
+        for status in ("Complete", "Cancelled"):
+            # older orders: their lines stayed Pending
+            self.order.status = status
+            self.order.save()
+            line = self.order.lines.get()
+            if status == "Complete":
+                self.assertEqual(line.available_statuses(), ())
+            else:
+                self.assertEqual(line.available_statuses(), ("Cancelled",))
+            for target in ("Shipped", "Received", "Being processed"):
+                with self.assertRaises(InvalidLineStatus):
+                    line.set_status(target)
+
+    def test_the_cascade_sends_the_line_signal(self):
+        received = []
+
+        def receiver(sender, line, old_status, new_status, **kwargs):
+            received.append((line.pk, old_status, new_status))
+
+        order_line_status_changed.connect(receiver)
+        try:
+            self.order.set_status("Being processed")
+        finally:
+            order_line_status_changed.disconnect(receiver)
+        line = self.order.lines.get()
+        self.assertEqual(received, [(line.pk, "Pending", "Being processed")])
+
+    def test_a_failed_status_change_changes_no_line(self):
+        self.order.set_status("Being processed")
+        with mock.patch.object(
+            type(self.order),
+            "_create_order_status_change",
+            side_effect=DatabaseError("boom"),
+        ):
+            with self.assertRaises(DatabaseError):
+                self.order.set_status("Shipped")
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "Being processed")
+        self.assertEqual(self.line_statuses(), ["Being processed"])
+
+    def test_the_status_is_shown_translated(self):
+        self.order.set_status("Being processed")
+        self.order.set_status("Shipped")
+        with translation.override("fr"):
+            self.assertEqual(str(self.order.status_label), "Expédiée")
+            self.assertEqual(str(self.order.lines.get().status_label), "Expédiée")
+        with translation.override("en-gb"):
+            self.assertEqual(str(self.order.status_label), "Shipped")
+
+    def test_the_customer_page_shows_the_translated_status(self):
+        self.order.set_status("Being processed")
+        self.order.set_status("Shipped")
+        self.client.force_login(self.user)
+        with translation.override("fr"):
+            url = reverse("customer:order", kwargs={"order_number": self.order.number})
+        response = self.client.get(url)
+        self.assertContains(response, "<p>Expédiée</p>", html=True)
 
     def test_complete_is_no_longer_offered(self):
         self.order.set_status("Being processed")
