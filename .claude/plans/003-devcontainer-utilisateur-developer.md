@@ -21,12 +21,13 @@ Décisions prises :
    USER ${USERNAME}
    RUN echo "source /usr/share/bash-completion/completions/git" >> ~/.bashrc
    ```
-   - Il faut créer `~/.config/gh` dans l'image. Sinon le volume nommé `gh-config` est initialisé en root et `gh auth login` échoue.
+   - `~/.config/gh` et `~/.claude` sont créés dans l'image, pour que les points de montage appartiennent à `developer`.
    - `pip install --upgrade pip` reste avant `USER`. `make install` installe déjà dans `/app/.venv` (Makefile l. 5), donc rien à changer côté Python ou npm.
 
 2. **`docker-compose.yml`** (service `django-oscar`) :
    - `build.args` : `USERNAME: developer`, `USER_UID: "1000"`, `USER_GID: "1000"`.
-   - Montages de `/root/...` vers `/home/developer/...` : `.pypirc`, `.pip`, `.claude`, `gh-config:/home/developer/.config/gh`.
+   - Montages de `/root/...` vers `/home/developer/...` : `.pypirc`, `.pip`, `.claude`.
+   - **Login gh partagé avec l'hôte** : `~/.config/gh:/home/developer/.config/gh`. Le volume nommé `gh-config` (#3) est supprimé, avec sa déclaration `volumes:`. Le conteneur réutilise le login gh de l'hôte, et un `gh auth login` lancé dans le conteneur écrit le token dans le `~/.config/gh` de l'hôte. C'est l'inverse du choix de #3, où le login restait dans le conteneur.
    - `user: developer`, pour que `docker compose exec` ne repasse pas en root.
 
 3. **`.devcontainer/devcontainer.json`** : `"remoteUser": "developer"`.
@@ -35,14 +36,14 @@ Décisions prises :
 
 ## À faire une fois sur l'hôte (avant le rebuild)
 - **Fichiers créés en root** : `sudo chown -R 1000:1000 ~/projects/perso/django-oscar-khafa`. C'est le dossier monté en `/app` : 200 fichiers root, dans `.venv` et `.git`. Faire de même pour les autres projets de `~/projects/perso` touchés depuis ce conteneur (`find ~/projects/perso -user 0`).
-- **Volume `gh-config`** : il a été créé en root, il faut le supprimer (`docker volume rm <projet>_gh-config`) puis refaire `gh auth login` dans le conteneur.
+- **`~/.config/gh`** : `mkdir -p ~/.config/gh` avant le premier `up`. S'il est absent, Docker le crée appartenant à root et `developer` ne peut pas y écrire. Ensuite, `gh auth login` sur l'hôte (ou dans le conteneur) vaut pour les deux.
+- **Ancien volume `gh-config`** : il n'est plus utilisé, on peut le supprimer (`docker volume rm <projet>_gh-config`).
 - **`~/.claude`** : il appartient déjà à 1000 sur l'hôte, rien à faire.
 - **Postgres et RabbitMQ** (`./volumes/...`) : leurs images gèrent leur propre uid, aucun impact.
 
 ## Vérification
 - Rebuild du devcontainer (« Rebuild Container »), puis `id`, qui doit donner `uid=1000(developer)`, et `echo $HOME`, qui doit donner `/home/developer`.
 - `make install`, puis `pytest --sqlite -q tests/unit` et `cd sandbox && ./manage.py test apps.api`.
-- `gh auth status` après login, et `ls -ld ~/.config/gh` en `developer`.
+- `gh auth status` dans le conteneur : il doit montrer le même compte que sur l'hôte, sans nouveau login. Vérifier aussi `ls -ld ~/.config/gh` en `developer`.
 - Claude Code dans le conteneur : la mémoire est lue dans `/home/developer/.claude/projects/-app/`.
 - Sur l'hôte : `find ~/projects/perso/django-oscar-khafa -user 0 | wc -l` doit donner 0 après une session de travail.
-- Après validation du plan : `git mv` de ce fichier en `.claude/plans/003-devcontainer-utilisateur-developer.md` (convention du projet).
