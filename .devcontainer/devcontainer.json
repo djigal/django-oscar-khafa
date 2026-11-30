@@ -27,8 +27,9 @@
 	// Runs on the host before docker compose up: the "oscar" network is external
 	// (shared with the Flutter devcontainer), so compose will not create it.
 	"initializeCommand": "docker network inspect oscar >/dev/null 2>&1 || docker network create oscar",
-	// Uncomment the next line to run commands after the container is created.
-	"postCreateCommand": "make install",
+	// After the container is created: git authenticates HTTPS through the gh login
+	// shared with the host (~/.gitconfig is not kept across rebuilds), then install.
+	"postCreateCommand": "gh auth setup-git; make install",
 	// Configure tool-specific properties.
 	"customizations": {
 		"vscode": {
