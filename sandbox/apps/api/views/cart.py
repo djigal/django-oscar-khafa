@@ -17,18 +17,20 @@ cookie (``sessionid``), and their basket is merged into the account's basket
 when they come back with a token and the same cookie.
 """
 from django.conf import settings
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils.translation import gettext_lazy as _
 from oscar.apps.basket import signals
 from oscar.core.loading import get_model
 from oscarapi.basket import operations
 from oscarapi.serializers.basket import VoucherAddSerializer
-from rest_framework import permissions, serializers, status, views
+from rest_framework import exceptions, permissions, serializers, status, views
 from rest_framework.response import Response
 
 from apps.api.authentication import ExpiringTokenAuthentication
 from apps.api.mobile_serializers import MobileProductSerializer
 
+Basket = get_model("basket", "Basket")
 Product = get_model("catalogue", "Product")
 
 
@@ -51,6 +53,26 @@ def get_cart(request):
     else:
         request.session[settings.OSCAR_BASKET_COOKIE_OPEN] = basket.pk
     return operations.assign_basket_strategy(basket, request)
+
+
+class BasketLocked(exceptions.APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = _("A payment is in progress for this basket")
+    default_code = "basket_locked"
+
+
+def get_cart_for_change(request):
+    """get_cart, then the basket row locked until the end of the request
+    (ATOMIC_REQUESTS): a payment being opened for it (Stripe checkout, which
+    takes the same lock and freezes the basket) is waited for, and a basket
+    no longer open is not changed (409)"""
+    basket = get_cart(request)
+    with transaction.atomic():
+        if not Basket.objects.select_for_update().filter(
+            pk=basket.pk, status=Basket.OPEN
+        ).exists():
+            raise BasketLocked()
+    return basket
 
 
 def check_quantity(basket, product, quantity, line=None):
@@ -152,7 +174,7 @@ class CartLines(CartView):
             Product.objects.browsable(), pk=data.validated_data["product"]
         )
         quantity = max(data.validated_data["quantity"], 1)
-        basket = get_cart(request)
+        basket = get_cart_for_change(request)
         line = basket.lines.filter(product=product).first()
         check_quantity(
             basket, product, quantity + (line.quantity if line else 0), line=line
@@ -168,7 +190,7 @@ class CartLineDetail(CartView):
     def patch(self, request, pk):
         data = _LineSerializer(data=request.data)
         data.is_valid(raise_exception=True)
-        basket = get_cart(request)
+        basket = get_cart_for_change(request)
         line = self.get_line(basket, pk)
         quantity = data.validated_data["quantity"]
         if quantity == 0:
@@ -181,7 +203,7 @@ class CartLineDetail(CartView):
         return self.respond(request, basket)
 
     def delete(self, request, pk):
-        basket = get_cart(request)
+        basket = get_cart_for_change(request)
         self.get_line(basket, pk).delete()
         basket.reset_offer_applications()
         return self.respond(request, basket)
@@ -196,7 +218,7 @@ class CartVouchers(CartView):
         if not voucher_data.is_valid():
             return Response(voucher_data.errors, status=status.HTTP_400_BAD_REQUEST)
         voucher = voucher_data.instance
-        basket = get_cart(request)
+        basket = get_cart_for_change(request)
         basket.vouchers.add(voucher)
         signals.voucher_addition.send(sender=None, basket=basket, voucher=voucher)
         operations.apply_offers(request, basket)
@@ -217,7 +239,7 @@ class CartVouchers(CartView):
 
 class CartVoucherDetail(CartView):
     def delete(self, request, code):
-        basket = get_cart(request)
+        basket = get_cart_for_change(request)
         voucher = get_object_or_404(basket.vouchers, code__iexact=code)
         basket.vouchers.remove(voucher)
         signals.voucher_removal.send(sender=None, basket=basket, voucher=voucher)
