@@ -23,7 +23,7 @@ services:
       - ~/.pypirc:/home/developer/.pypirc:ro
       - ~/.pip:/home/developer/.pip:ro
       - ~/.claude:/home/developer/.claude
-      - gh-config:/home/developer/.config/gh
+      - ~/.config/gh:/home/developer/.config/gh
 
     environment:
       WORKDIR: /app
@@ -79,7 +79,3 @@ networks:
   oscar:
     external:
       true
-
-# gh login of the container only: kept across rebuilds, never written to the host
-volumes:
-  gh-config:

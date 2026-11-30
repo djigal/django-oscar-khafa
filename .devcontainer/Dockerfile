@@ -33,8 +33,8 @@ WORKDIR /app
 
 # Non-root user, same uid/gid as the host user so the files written in the bind
 # mounts (/app, /workspaces, ~/.claude) stay theirs. No sudo: a system package
-# goes in this Dockerfile. ~/.config/gh is created here so the gh-config named
-# volume (docker-compose.yml) starts owned by this user, not by root.
+# goes in this Dockerfile. ~/.config/gh (gh login, mounted from the host by
+# docker-compose.yml) and ~/.claude are created here so they belong to this user.
 ARG USERNAME=developer
 ARG USER_UID=1000
 ARG USER_GID=1000
