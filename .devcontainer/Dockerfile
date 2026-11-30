@@ -30,3 +30,19 @@ ENV PYTHONUNBUFFERED=1
 RUN pip install --upgrade pip
 
 WORKDIR /app
+
+# Non-root user, same uid/gid as the host user so the files written in the bind
+# mounts (/app, /workspaces, ~/.claude) stay theirs. No sudo: a system package
+# goes in this Dockerfile. ~/.config/gh is created here so the gh-config named
+# volume (docker-compose.yml) starts owned by this user, not by root.
+ARG USERNAME=developer
+ARG USER_UID=1000
+ARG USER_GID=1000
+RUN groupadd --gid ${USER_GID} ${USERNAME} \
+    && useradd --uid ${USER_UID} --gid ${USER_GID} -m -s /bin/bash ${USERNAME} \
+    && mkdir -p /home/${USERNAME}/.config/gh /home/${USERNAME}/.claude \
+    && chown -R ${USERNAME}:${USERNAME} /home/${USERNAME} /app
+
+USER ${USERNAME}
+
+RUN echo "source /usr/share/bash-completion/completions/git" >> /home/${USERNAME}/.bashrc
