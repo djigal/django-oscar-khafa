@@ -22,6 +22,7 @@ services:
       - ~/projects/perso:/workspaces
       - ~/.pypirc:/home/developer/.pypirc:ro
       - ~/.pip:/home/developer/.pip:ro
+      - ~/.ssh:/home/developer/.ssh:ro
       - ~/.claude:/home/developer/.claude
       - ~/.config/gh:/home/developer/.config/gh
 
