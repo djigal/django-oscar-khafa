@@ -4,6 +4,12 @@ services:
     build:
       context: .
       dockerfile: ./.devcontainer/Dockerfile
+      args:
+        USERNAME: developer
+        USER_UID: "1000"
+        USER_GID: "1000"
+    # Same user as remoteUser (devcontainer.json): `docker compose exec` is not root either
+    user: developer
     command: >
       bash -c "cd /app && sleep infinity"
     # command: ["sh", "-c", "pip install debugpy -t /tmp && python /tmp/debugpy --wait-for-client --listen 0.0.0.0:5678 manage.py runserver 0.0.0.0:8000 --nothreading --noreload"]
@@ -14,10 +20,10 @@ services:
       # Update this to wherever you want VS Code to mount the folder of your project
       - .:/app
       - ~/projects/perso:/workspaces
-      - ~/.pypirc:/root/.pypirc:ro
-      - ~/.pip:/root/.pip:ro
-      - ~/.claude:/root/.claude
-      - gh-config:/root/.config/gh
+      - ~/.pypirc:/home/developer/.pypirc:ro
+      - ~/.pip:/home/developer/.pip:ro
+      - ~/.claude:/home/developer/.claude
+      - ~/.config/gh:/home/developer/.config/gh
 
     environment:
       WORKDIR: /app
@@ -73,7 +79,3 @@ networks:
   oscar:
     external:
       true
-
-# gh login of the container only: kept across rebuilds, never written to the host
-volumes:
-  gh-config:
