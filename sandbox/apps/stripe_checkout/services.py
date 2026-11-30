@@ -216,11 +216,8 @@ def create_checkout(request, basket, email, shipping_address, client):
     """Freezes the basket and opens a Stripe Checkout Session for its total;
     ``shipping_address`` holds ShippingAddress fields (validated)"""
     user = request.user if request.user.is_authenticated else None
-    check_stock(basket)
-    method, charge, total = price_basket(basket, request.user, request)
-    order_number = str(OrderNumberGenerator().order_number(basket))
+    check_stock(basket)  # early answer; checked again under the lock
     success_url, cancel_url = return_urls(request, client)
-    metadata = {"basket_id": str(basket.pk), "order_number": order_number}
     if user is None:
         payer = {"customer_email": email}
         if not request.session.session_key:
@@ -240,6 +237,18 @@ def create_checkout(request, basket, email, shipping_address, client):
         locked = Basket.objects.select_for_update().get(pk=basket.pk)
         if locked.status != Basket.OPEN:
             raise CheckoutError(_("A payment is already in progress for this basket"))
+        # The amount charged must be the one of the lines the order will be
+        # placed from: reload them under the lock (a cart request may have
+        # changed them since the view read the basket) and freeze the basket
+        # before calling Stripe, so the cart views (which lock it too) cannot
+        # change it while the session is created. A Stripe error rolls the
+        # freeze back with this block.
+        operations.apply_offers(request, basket)  # also drops the cached lines
+        check_stock(basket)
+        method, charge, total = price_basket(basket, request.user, request)
+        order_number = str(OrderNumberGenerator().order_number(basket))
+        metadata = {"basket_id": str(basket.pk), "order_number": order_number}
+        basket.freeze()
         return _open_session(
             request, basket, user, email, shipping_address, method, total,
             charge, order_number, metadata, payer, success_url, cancel_url,
@@ -250,8 +259,8 @@ def _open_session(
     request, basket, user, email, shipping_address, method, total, charge,
     order_number, metadata, payer, success_url, cancel_url,
 ):  # fmt: skip
-    """Creates the Stripe session and freezes the basket (in the transaction
-    of create_checkout, which holds the basket lock)"""
+    """Creates the Stripe session for the basket frozen by create_checkout (in
+    its transaction, which holds the basket lock)"""
     session = stripe.checkout.Session.create(
         api_key=settings.STRIPE_SECRET_KEY,
         mode="payment",
@@ -270,7 +279,6 @@ def _open_session(
     )
     country = shipping_address.pop("country")
     shipping_address["country"] = country.pk
-    basket.freeze()
     checkout = StripeCheckout.objects.create(
         session_id=session["id"],
         basket=basket,
