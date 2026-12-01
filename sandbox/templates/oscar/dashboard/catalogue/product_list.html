@@ -1,0 +1,18 @@
+{% extends "oscar/dashboard/catalogue/product_list.html" %}
+
+{% block onbodyload %}
+    {{ block.super }}
+    {# The CSV export answers a file: the page stays, so give the "Go" button back (Oscar disables it on click until the next page load). #}
+    $('form').on('submit', function() {
+        var $form = $(this);
+        if ($form.find('select[name="action"]').val() === 'export_products_csv') {
+            setTimeout(function() {
+                $form.find('[data-loading-text]').each(function() {
+                    var $btn = $(this);
+                    $btn.removeClass('disabled').removeAttr('disabled').prop('disabled', false);
+                    $btn.html('{{ _("Go")|escapejs }}');
+                });
+            }, 3000);
+        }
+    });
+{% endblock onbodyload %}
