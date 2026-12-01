@@ -5,8 +5,11 @@
 # --- Stage 1: build the django-oscar wheel (setup.py runs npm to build the assets)
 FROM python:3.14-slim AS builder
 
-COPY --from=node:20-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:20-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+# Node only builds the assets (gulp, sass); Node 24 is the LTS supported until
+# April 2028 (Node 20 reached its end of life in April 2026). Exact version, so
+# that two builds give the same assets.
+COPY --from=node:24.23.0-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:24.23.0-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
 WORKDIR /build

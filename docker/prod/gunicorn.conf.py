@@ -35,4 +35,10 @@ max_requests = env_int("GUNICORN_MAX_REQUESTS", 1000)
 max_requests_jitter = env_int("GUNICORN_MAX_REQUESTS_JITTER", 100)
 
 accesslog = "-"
+# gunicorn's default format, with the client address sent by the host nginx
+# (X-Real-IP = $remote_addr) instead of %(h)s, which is the Docker bridge, and
+# the duration of the request in milliseconds at the end
+access_log_format = (
+    '%({x-real-ip}i)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms'
+)
 errorlog = "-"

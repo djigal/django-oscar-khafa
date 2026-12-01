@@ -6,7 +6,7 @@ settings.py, DEBUG defaults to False and SECRET_KEY has no default.
 """
 
 from settings import *  # noqa: F401,F403 pylint: disable=wildcard-import,unused-wildcard-import
-from settings import env, TEMPLATES
+from settings import env, LOGGING, TEMPLATES
 
 DEBUG = env.bool("DEBUG", default=False)
 TEMPLATES[0]["OPTIONS"]["debug"] = DEBUG
@@ -40,6 +40,16 @@ CACHES = {
     "default": env.cache("CACHE_URL", default="filecache:///tmp/django_cache"),
 }
 CACHES["default"].setdefault("OPTIONS", {}).setdefault("MAX_ENTRIES", 10000)
+
+# settings.py logs everything from DEBUG up (root and oscar loggers): too
+# chatty for production. LOG_LEVEL=DEBUG brings it back for an investigation.
+LOG_LEVEL = env.str("LOG_LEVEL", default="INFO").upper()
+LOGGING["root"]["level"] = LOG_LEVEL
+LOGGING["loggers"]["oscar"]["level"] = LOG_LEVEL
+# Keep the loggers that exist before Django configures logging in each worker:
+# gunicorn's (access log, worker errors). With settings.py's True, the access
+# log of gunicorn.conf.py was silently disabled.
+LOGGING["disable_existing_loggers"] = False
 
 # nginx sits in front of gunicorn; TLS may be terminated upstream of nginx.
 USE_X_FORWARDED_HOST = True
