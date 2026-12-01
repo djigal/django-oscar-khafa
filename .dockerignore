@@ -1,9 +1,10 @@
 .cache
 .tox
 .tx
-__pycache__
-*.pyc
-node_modules/
+# ** so that they match in every folder, not only at the root
+**/__pycache__
+**/*.pyc
+**/node_modules/
 sandbox/public/
 .git
 .venv/
