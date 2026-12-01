@@ -9,7 +9,7 @@ ifneq ($(VENV),)
 VENV_DIR := $(abspath $(VENV))
 BIN := $(VENV_DIR)/bin/
 VENV_PYTHON := $(BIN)python
-# Test requirements installed in the virtualenv, again when pyproject.toml changes
+# Test and site requirements installed in the virtualenv, again when they change
 DEV_DEPS := $(VENV_DIR)/.installed
 # Scripts started through their shebang (sandbox/manage.py, test_migrations.sh)
 export PATH := $(VENV_DIR)/bin:$(PATH)
@@ -32,8 +32,12 @@ help: ## Display this help message
 ##################
 # Install commands
 ##################
+# The khafa site (sandbox/) also needs the runtime dependencies of the
+# production image, at the versions of the image (docker/prod/constraints.txt)
+SITE_DEPS = -r docker/prod/requirements.txt -c docker/prod/constraints.txt
+
 install: assets $(VENV_PYTHON) ## Install requirements for local development and production
-	$(PIP) install -e .[test] --upgrade --upgrade-strategy=eager
+	$(PIP) install -e .[test] $(SITE_DEPS) --upgrade --upgrade-strategy=eager
 	$(if $(DEV_DEPS),touch $(DEV_DEPS))
 
 install-migrations-testing-requirements: $(VENV_PYTHON) ## Install migrations testing requirements
@@ -50,8 +54,8 @@ ifneq ($(VENV),)
 $(VENV_PYTHON):
 	$(BASE_PYTHON) -m venv $(VENV_DIR) --upgrade-deps
 
-$(DEV_DEPS): pyproject.toml | $(VENV_PYTHON)
-	$(PIP) install -e .[test]
+$(DEV_DEPS): pyproject.toml docker/prod/requirements.txt docker/prod/constraints.txt | $(VENV_PYTHON)
+	$(PIP) install -e .[test] $(SITE_DEPS)
 	touch $@
 endif
 
