@@ -1,8 +1,15 @@
 #!/bin/sh
-# Runs migrations (and optionally loads the sandbox demo data the first time)
-# before handing over to the container command (gunicorn by default).
+# Prepares the site (migrations, media, default accounts, first administrator,
+# demo catalogue, legal pages) then hands over to the container command.
+#
+# The preparation only runs before gunicorn, the server: a one-off command
+# such as `docker compose run --rm web python manage.py createsuperuser`
+# starts straight away, without migrating nor touching the accounts.
+# BOOTSTRAP=true forces it before any command, BOOTSTRAP=false skips it.
 set -e
 
+# Body left unindented: it holds Python snippets whose indentation matters.
+bootstrap() {
 if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
     python manage.py migrate --noinput
 fi
@@ -66,5 +73,13 @@ if [ "$(python manage.py shell -v 0 -c 'from django.contrib.flatpages.models imp
     echo "Loading legal pages..."
     python manage.py loaddata fixtures/legal_pages.json
 fi
+
+}
+
+case "${BOOTSTRAP:-auto}" in
+    true) bootstrap ;;
+    false) ;;
+    *) if [ "$1" = "gunicorn" ]; then bootstrap; fi ;;
+esac
 
 exec "$@"
