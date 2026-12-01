@@ -11,6 +11,8 @@
 # default, the server allows 100).
 import os
 
+from gunicorn.glogging import Logger
+
 
 def env_int(name, default):
     return int(os.environ.get(name, default))
@@ -46,3 +48,28 @@ access_log_format = (
     '%({x-real-ip}i)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms'
 )
 errorlog = "-"
+
+
+def is_healthcheck(resp, environ):
+    """A successful call of the container health check: GET /healthz/ from
+    inside the container (docker/prod/healthcheck.py, every 30 s). Requests
+    through the host nginx always carry X-Real-IP, so they never match."""
+    status = str(resp.status).split(None, 1)[0]
+    return (
+        environ.get("PATH_INFO") == "/healthz/"
+        and "HTTP_X_REAL_IP" not in environ
+        and status == "200"
+    )
+
+
+class AccessLogger(Logger):
+    """Leaves the successful health checks (about 2,900 lines a day) out of
+    the access log. A failed check, and /healthz/ asked through nginx, stay."""
+
+    def access(self, resp, req, environ, request_time):
+        if is_healthcheck(resp, environ):
+            return
+        super().access(resp, req, environ, request_time)
+
+
+logger_class = AccessLogger
