@@ -46,6 +46,8 @@ COPY sandbox/ ./
 COPY docker/prod/entrypoint.sh /entrypoint.sh
 # gunicorn settings (threaded workers, env overridable)
 COPY docker/prod/gunicorn.conf.py /etc/gunicorn/gunicorn.conf.py
+# health check run by docker-compose.prod.yml (GET /healthz/)
+COPY docker/prod/healthcheck.py /usr/local/bin/healthcheck.py
 
 # Static files are baked into the image (as root, read-only) and served by
 # whitenoise. The settings need these variables to import; collectstatic does

@@ -67,6 +67,20 @@ if [ "${LOAD_SANDBOX_DATA:-false}" = "true" ] && \
     python manage.py update_index catalogue
 fi
 
+# Search index (volume search_index) empty while the catalogue has products:
+# new or lost volume. The search of the site and of the app (?q=) would find
+# nothing until the next product save. Indexed once here.
+if [ "$(python manage.py shell -v 0 -c '
+from haystack.query import SearchQuerySet
+from oscar.core.loading import get_model
+Product = get_model("catalogue", "Product")
+empty = Product.objects.browsable().exists() and not SearchQuerySet().models(Product).count()
+print("empty" if empty else "ok")
+')" = "empty" ]; then
+    echo "Search index empty: indexing the catalogue..."
+    python manage.py update_index catalogue
+fi
+
 # Legal page templates (mentions légales, CGV, ...), loaded once; edit them
 # afterwards in Dashboard > Content > Pages.
 if [ "$(python manage.py shell -v 0 -c 'from django.contrib.flatpages.models import FlatPage; print(FlatPage.objects.filter(url="/mentions-legales/").exists())')" = "False" ]; then

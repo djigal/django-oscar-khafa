@@ -8,6 +8,7 @@ from django.contrib.sitemaps import views
 from django.urls import include, path
 from oscar.views import handler403, handler404, handler500
 from apps.api.views.auth import ThrottledObtainAuthToken
+from apps.health import health
 from apps.sitemaps import base_sitemaps
 
 admin.autodiscover()
@@ -26,6 +27,9 @@ urlpatterns = [
     path('api/auth/token/', ThrottledObtainAuthToken.as_view(), name='api-auth-token'),
     path('api/', include('apps.api.urls')),
     path('api/', include('oscarapi.urls')),
+
+    # health check of the container (docker/prod/healthcheck.py)
+    path('healthz/', health, name='health'),
 
     # include a basic sitemap
     path('sitemap.xml', views.index,
