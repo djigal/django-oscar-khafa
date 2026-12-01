@@ -20,6 +20,10 @@ services:
       context: .
       dockerfile: docker/prod/Dockerfile
     restart: unless-stopped
+    # docker stop sends SIGTERM then, after this delay, SIGKILL (10 s by
+    # default). gunicorn gives the requests in progress (a payment waiting on
+    # Stripe) GUNICORN_GRACEFUL_TIMEOUT (30 s) to finish: keep this delay above.
+    stop_grace_period: 35s
     env_file: .env.prod
     environment:
       DATABASE_HOST: db
