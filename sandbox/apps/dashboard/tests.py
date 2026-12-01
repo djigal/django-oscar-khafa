@@ -12,6 +12,8 @@ from oscar.test.factories import create_product, create_stockrecord
 
 Category = get_model("catalogue", "Category")
 ProductCategory = get_model("catalogue", "ProductCategory")
+ProductImage = get_model("catalogue", "ProductImage")
+Option = get_model("catalogue", "Option")
 
 User = get_user_model()
 
@@ -131,3 +133,84 @@ class ProductCsvExportTest(TestCase):
         self.assertEqual(
             [(row["upc"], row["partner"]) for row in rows], [("MINE", "Mine")]
         )
+
+    def test_exports_every_product_field(self):
+        product = create_product(
+            upc="111",
+            title="Snow Crash",
+            price=D("17.99"),
+            slug="snow-crash",
+            code="SC-1",
+            meta_title="Snow Crash, le roman",
+            meta_description="Cyberpunk",
+            priority=3,
+            is_discountable=False,
+        )
+        product.stockrecords.update(low_stock_threshold=2)
+        recommended = create_product(upc="222", title="Neuromancer")
+        product.recommended_products.add(recommended)
+        product.product_options.add(Option.objects.create(name="Gift wrap"))
+
+        row = self.export({"selected_product": [product.pk]})[0]
+
+        self.assertEqual(row["code"], "SC-1")
+        self.assertEqual(row["slug"], "snow-crash")
+        self.assertEqual(row["meta_title"], "Snow Crash, le roman")
+        self.assertEqual(row["meta_description"], "Cyberpunk")
+        self.assertEqual(row["priority"], "3")
+        self.assertEqual(row["is_discountable"], "0")
+        self.assertEqual(row["low_stock_threshold"], "2")
+        self.assertEqual(row["recommended_products"], "222")
+        self.assertEqual(row["product_options"], "Gift wrap")
+        self.assertRegex(row["date_created"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+    def test_exports_all_images_in_display_order(self):
+        product = create_product(upc="111", price=D("1"))
+        ProductImage.objects.create(
+            product=product, original="images/products/b.jpg", display_order=1
+        )
+        ProductImage.objects.create(
+            product=product, original="images/products/a.jpg", display_order=0
+        )
+
+        row = self.export({"selected_product": [product.pk]})[0]
+
+        self.assertEqual(
+            row["images"],
+            "http://testserver/media/images/products/a.jpg"
+            " | http://testserver/media/images/products/b.jpg",
+        )
+
+    def test_one_column_per_attribute(self):
+        parent = create_product(
+            upc="P", title="T-shirt", structure="parent", product_class="Clothing"
+        )
+        create_product(
+            upc="P-M",
+            title="T-shirt M",
+            parent=parent,
+            price=D("10"),
+            product_class="Clothing",
+            attributes={"size": "M", "colour": "Blue"},
+        )
+        book = create_product(
+            upc="B", title="Book", price=D("5"), attributes={"pages": 320}
+        )
+
+        rows = self.export({"selected_product": [parent.pk, book.pk]})
+
+        self.assertEqual(
+            [key for key in rows[0] if key.startswith("attr:")],
+            ["attr:colour", "attr:pages", "attr:size"],
+        )
+        by_upc = {row["upc"]: row for row in rows}
+        self.assertEqual(by_upc["P-M"]["attr:size"], "M")
+        self.assertEqual(by_upc["P-M"]["attr:colour"], "Blue")
+        self.assertEqual(by_upc["P-M"]["attr:pages"], "")
+        self.assertEqual(by_upc["B"]["attr:pages"], "320")
+        self.assertEqual(by_upc["P"]["attr:size"], "")
+
+    def test_no_attribute_column_without_attribute_values(self):
+        product = create_product(upc="111", price=D("1"))
+        row = self.export({"selected_product": [product.pk]})[0]
+        self.assertFalse([key for key in row if key.startswith("attr:")])
