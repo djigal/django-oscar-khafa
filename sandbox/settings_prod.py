@@ -29,6 +29,18 @@ DATABASES = {
     }
 }
 
+# One cache shared by every gunicorn worker. With the per-process default of
+# settings.py (locmem), each worker keeps its own counters and the API throttles
+# (login 10/minute, register 5/hour, password reset) multiply by the number of
+# workers. Not the database cache: with ATOMIC_REQUESTS, DRF rolls the request
+# transaction back on every handled error (a refused login), which would cancel
+# the throttle hit. Files are enough for one container; with several, use Redis
+# (CACHE_URL=redis://...). The cache is emptied when the container is recreated.
+CACHES = {
+    "default": env.cache("CACHE_URL", default="filecache:///tmp/django_cache"),
+}
+CACHES["default"].setdefault("OPTIONS", {}).setdefault("MAX_ENTRIES", 10000)
+
 # nginx sits in front of gunicorn; TLS may be terminated upstream of nginx.
 USE_X_FORWARDED_HOST = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
