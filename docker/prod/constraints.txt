@@ -3,10 +3,12 @@
 # picked whatever the version ranges allowed that day (Django jumped to 6.1
 # without anyone choosing it).
 #
-# These are the versions of the development venv (.venv), the ones the sandbox
-# tests run with. To upgrade a package: upgrade it in .venv, run the tests
-# (cd sandbox && ./manage.py test apps.api apps.stripe_checkout apps.shipping
-# apps.dashboard), then regenerate this list from a clean venv:
+# The development venv uses them too (make install), so dev and prod run the
+# same versions. To upgrade a package: change its line here (or its range in
+# requirements.txt), run make install, run the tests (cd sandbox &&
+# ./manage.py test apps.api apps.stripe_checkout apps.shipping apps.dashboard
+# apps.tests_health), then regenerate this list from a clean venv so that the
+# dependencies follow:
 #
 #   python3.14 -m venv /tmp/prod && /tmp/prod/bin/pip install \
 #       -c <(.venv/bin/pip freeze --exclude-editable) . -r docker/prod/requirements.txt
