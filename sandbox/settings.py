@@ -483,6 +483,13 @@ STRIPE_WEBHOOK_SECRET = env('STRIPE_WEBHOOK_SECRET', default='')
 # Stripe sessions expire after this many minutes (30 to 1440), the basket
 # stays frozen meanwhile
 STRIPE_CHECKOUT_EXPIRY_MINUTES = env.int('STRIPE_CHECKOUT_EXPIRY_MINUTES', default=30)
+# Seconds a call to Stripe waits to connect, then for the answer
+# (apps/stripe_checkout/apps.py). The library waits 80 s by default and tries
+# up to 3 times: a slow Stripe held a request for minutes, after nginx had
+# already answered 504 (proxy_read_timeout 60 s). 3 tries x (3 + 15) s plus the
+# retry delays (0.5 then 1 s) stay under those 60 s.
+STRIPE_CONNECT_TIMEOUT = env.float('STRIPE_CONNECT_TIMEOUT', default=3)
+STRIPE_READ_TIMEOUT = env.float('STRIPE_READ_TIMEOUT', default=15)
 # Delivery charge of every order, tax included (apps/shipping/methods.py)
 KHAFA_SHIPPING_CHARGE = env('KHAFA_SHIPPING_CHARGE', default='10.00')
 

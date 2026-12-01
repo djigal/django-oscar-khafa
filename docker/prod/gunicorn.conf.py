@@ -23,7 +23,11 @@ worker_class = "gthread"
 workers = env_int("GUNICORN_WORKERS", 3)
 threads = env_int("GUNICORN_THREADS", 4)
 
-# a request taking longer is killed (the worker is restarted)
+# a worker whose main loop stays silent this long is killed and restarted.
+# With gthread, this is NOT a time limit per request: a slow request only
+# holds its thread. The calls to Stripe have their own timeouts
+# (STRIPE_CONNECT_TIMEOUT, STRIPE_READ_TIMEOUT in settings.py), and the host
+# nginx answers 504 to the client after 60 s (proxy_read_timeout).
 timeout = env_int("GUNICORN_TIMEOUT", 30)
 # time left to the requests in progress on a stop or a restart; docker stop
 # waits 10 s by default before SIGKILL (stop_grace_period in the compose file)
