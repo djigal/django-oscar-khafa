@@ -376,7 +376,9 @@ HAYSTACK_SIGNAL_PROCESSOR = 'haystack.signals.RealtimeSignalProcessor'
 # Woosh settings
 HAYSTACK_CONNECTIONS = {
     'default': {
-        'ENGINE': 'haystack.backends.whoosh_backend.WhooshEngine',
+        # Whoosh, with deletions that wait for the index lock held by another
+        # worker instead of failing (apps/whoosh_backend.py)
+        'ENGINE': 'apps.whoosh_backend.LockWaitingWhooshEngine',
         'PATH': location('whoosh_index'),
         'INCLUDE_SPELLING': True,
     },
