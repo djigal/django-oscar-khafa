@@ -1,0 +1,14 @@
+# Runtime dependencies of the production image besides the django-oscar wheel
+# (whose own dependencies come from pyproject.toml). The exact versions are
+# fixed by constraints.txt, next to this file.
+sorl-thumbnail>=12.10.0,<13.0.0
+easy-thumbnails>=2.9,<2.11
+django-environ>=0.4,<0.13
+whitenoise>=6.7.0,<6.12
+psycopg2-binary>=2.8,<2.10
+Whoosh>=2.7,<2.8
+pycountry
+djangorestframework>=3.15,<4
+django-oscar-api>=3.3,<3.4
+stripe>=12,<17
+gunicorn>=23,<24

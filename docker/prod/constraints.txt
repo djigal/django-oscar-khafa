@@ -1,0 +1,50 @@
+# Exact versions of every package of the production image (direct and
+# transitive), so that two builds give the same image. Without it, a build
+# picked whatever the version ranges allowed that day (Django jumped to 6.1
+# without anyone choosing it).
+#
+# These are the versions of the development venv (.venv), the ones the sandbox
+# tests run with. To upgrade a package: upgrade it in .venv, run the tests
+# (cd sandbox && ./manage.py test apps.api apps.stripe_checkout apps.shipping
+# apps.dashboard), then regenerate this list from a clean venv:
+#
+#   python3.14 -m venv /tmp/prod && /tmp/prod/bin/pip install \
+#       -c <(.venv/bin/pip freeze --exclude-editable) . -r docker/prod/requirements.txt
+#   /tmp/prod/bin/pip freeze | grep -v '^django-oscar @'
+#
+# (then delete the build/ folder that the "." install leaves at the root).
+asgiref==3.13.0
+babel==2.19.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+Django==6.1.3
+django-environ==0.12.1
+django-extra-views==0.16.0
+django-haystack==3.4.0
+django-oscar-api==3.3.0
+django-phonenumber-field==8.5.0
+django-tables2==2.7.0
+django-treebeard==7.0.3
+django-widget-tweaks==1.6.0
+djangorestframework==3.18.3
+easy-thumbnails==2.10.1
+factory_boy==3.3.3
+Faker==40.63.0
+gunicorn==23.0.0
+idna==3.20
+packaging==26.4
+phonenumbers==9.0.44
+pillow==13.0.0
+psycopg2-binary==2.9.13
+purl==1.6
+pycountry==26.2.16
+requests==2.34.2
+setuptools==84.2.1
+six==1.17.0
+sorl-thumbnail==12.11.0
+sqlparse==0.6.1
+stripe==16.1.0
+typing_extensions==4.16.0
+urllib3==2.8.0
+whitenoise==6.11.0
+Whoosh==2.7.4
