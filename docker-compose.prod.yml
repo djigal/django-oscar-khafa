@@ -9,7 +9,9 @@
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod build
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 #
-# Migrations run automatically when the web container starts (docker/prod/entrypoint.sh).
+# Migrations run automatically when the web container starts the server
+# (docker/prod/entrypoint.sh); a one-off command starts without them:
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm web python manage.py createsuperuser
 
 services:
   web:
