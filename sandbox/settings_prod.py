@@ -46,6 +46,10 @@ CACHES["default"].setdefault("OPTIONS", {}).setdefault("MAX_ENTRIES", 10000)
 LOG_LEVEL = env.str("LOG_LEVEL", default="INFO").upper()
 LOGGING["root"]["level"] = LOG_LEVEL
 LOGGING["loggers"]["oscar"]["level"] = LOG_LEVEL
+# Keep the loggers that exist before Django configures logging in each worker:
+# gunicorn's (access log, worker errors). With settings.py's True, the access
+# log of gunicorn.conf.py was silently disabled.
+LOGGING["disable_existing_loggers"] = False
 
 # nginx sits in front of gunicorn; TLS may be terminated upstream of nginx.
 USE_X_FORWARDED_HOST = True
