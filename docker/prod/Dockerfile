@@ -39,23 +39,29 @@ RUN pip install -c /tmp/deps/constraints.txt \
 RUN groupadd -r -g 10001 django && useradd -r -u 10001 -g django -d /app django
 
 WORKDIR /app/sandbox
-COPY --chown=django:django sandbox/ ./
-COPY --chown=django:django docker/prod/entrypoint.sh /entrypoint.sh
-# gunicorn settings (threaded workers, env overridable): read-only for the app
+# The code belongs to root and is read-only for the app (uid 10001): a flaw in
+# the app cannot change its own code or templates. Only the media and the
+# search index, below, are writable.
+COPY sandbox/ ./
+COPY docker/prod/entrypoint.sh /entrypoint.sh
+# gunicorn settings (threaded workers, env overridable)
 COPY docker/prod/gunicorn.conf.py /etc/gunicorn/gunicorn.conf.py
+
+# Static files are baked into the image (as root, read-only) and served by
+# whitenoise. The settings need these variables to import; collectstatic does
+# not touch the database. The code is compiled once here, since the app cannot
+# write its .pyc files at run time.
+RUN SECRET_KEY=build ALLOWED_HOSTS=localhost \
+    DATABASE_NAME=build DATABASE_USER=build DATABASE_PASSWORD=build \
+    python manage.py collectstatic --noinput \
+    && python -m compileall -q . \
+    && chmod 755 /entrypoint.sh
 
 # Writable locations, mounted as volumes in docker-compose.prod.yml
 RUN mkdir -p public/media whoosh_index \
-    && chown -R django:django public whoosh_index \
-    && chmod +x /entrypoint.sh
+    && chown django:django public/media whoosh_index
 
 USER django
-
-# Static files are baked into the image and served by whitenoise. The settings
-# need these variables to import; collectstatic does not touch the database.
-RUN SECRET_KEY=build ALLOWED_HOSTS=localhost \
-    DATABASE_NAME=build DATABASE_USER=build DATABASE_PASSWORD=build \
-    python manage.py collectstatic --noinput
 
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint.sh"]
