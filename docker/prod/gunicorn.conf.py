@@ -1,0 +1,38 @@
+# gunicorn settings of the production image, each one overridable by the env
+# (.env.prod). GUNICORN_CMD_ARGS still wins over this file for a one-off change.
+#
+# Threaded workers (gthread): the checkout and payment views wait on Stripe's
+# API (create the session, poll it, list the cards). With sync workers, three
+# slow calls at once blocked the whole site, the Stripe webhook included; here
+# each worker serves GUNICORN_THREADS requests at once.
+#
+# Each thread keeps its own database connection (CONN_MAX_AGE): the site opens
+# up to GUNICORN_WORKERS x GUNICORN_THREADS connections to PostgreSQL (12 by
+# default, the server allows 100).
+import os
+
+
+def env_int(name, default):
+    return int(os.environ.get(name, default))
+
+
+bind = "0.0.0.0:8000"
+wsgi_app = "wsgi:application"
+
+worker_class = "gthread"
+workers = env_int("GUNICORN_WORKERS", 3)
+threads = env_int("GUNICORN_THREADS", 4)
+
+# a request taking longer is killed (the worker is restarted)
+timeout = env_int("GUNICORN_TIMEOUT", 30)
+# time left to the requests in progress on a stop or a restart; docker stop
+# waits 10 s by default before SIGKILL (stop_grace_period in the compose file)
+graceful_timeout = env_int("GUNICORN_GRACEFUL_TIMEOUT", 30)
+keepalive = 5
+
+# restart each worker after about this many requests (slow memory leaks)
+max_requests = env_int("GUNICORN_MAX_REQUESTS", 1000)
+max_requests_jitter = env_int("GUNICORN_MAX_REQUESTS_JITTER", 100)
+
+accesslog = "-"
+errorlog = "-"

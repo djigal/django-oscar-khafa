@@ -35,6 +35,8 @@ __pycache__
 /src/oscar/static/
 *.pdf
 
+# Backups
+/backups
 TODO
 venv
 .venv/
