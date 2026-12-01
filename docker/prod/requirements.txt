@@ -14,4 +14,4 @@ djangorestframework>=3.15,<4
 django-oscar-api>=3.3,<3.4
 # Stripe Checkout payment (sandbox/apps/stripe_checkout)
 stripe>=12,<17
-gunicorn>=23,<24
+gunicorn>=27,<28
