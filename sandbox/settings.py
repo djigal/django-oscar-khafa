@@ -337,6 +337,7 @@ INSTALLED_APPS = [
     'oscarapi',
     # Stripe Checkout payment of the app basket (apps/stripe_checkout/)
     'apps.stripe_checkout',
+    'apps.deploy',
 ]
 
 # Add Oscar's custom auth backend so users can sign in using their email
