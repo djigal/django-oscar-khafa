@@ -48,6 +48,8 @@ RUN groupadd -r -g 10001 django && useradd -r -u 10001 -g django -d /app django
 WORKDIR /app/sandbox
 COPY --chown=django:django sandbox/ ./
 COPY --chown=django:django docker/prod/entrypoint.sh /entrypoint.sh
+# gunicorn settings (threaded workers, env overridable): read-only for the app
+COPY docker/prod/gunicorn.conf.py /etc/gunicorn/gunicorn.conf.py
 
 # Writable locations, mounted as volumes in docker-compose.prod.yml
 RUN mkdir -p public/media whoosh_index \
@@ -64,8 +66,4 @@ RUN SECRET_KEY=build ALLOWED_HOSTS=localhost \
 
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["gunicorn", "wsgi:application", \
-     "--bind", "0.0.0.0:8000", \
-     "--workers", "3", \
-     "--timeout", "30", \
-     "--access-logfile", "-"]
+CMD ["gunicorn", "--config", "/etc/gunicorn/gunicorn.conf.py"]
