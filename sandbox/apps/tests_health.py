@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import mock
 
 from django.db import OperationalError
-from django.test import LiveServerTestCase, TestCase
+from django.test import LiveServerTestCase, SimpleTestCase, TestCase
 from django.urls import reverse
 
 HEALTHCHECK = Path(__file__).resolve().parents[2] / "docker" / "prod" / "healthcheck.py"
@@ -73,3 +73,46 @@ class HealthcheckScriptTest(LiveServerTestCase):
             self.assertEqual(self.script.allowed_host(), "khafa.example")
         with mock.patch.dict(os.environ, {"ALLOWED_HOSTS": "*"}):
             self.assertEqual(self.script.allowed_host(), "localhost")
+
+
+GUNICORN_CONF = (
+    Path(__file__).resolve().parents[2] / "docker" / "prod" / "gunicorn.conf.py"
+)
+
+
+class HealthcheckAccessLogTest(SimpleTestCase):
+    """gunicorn.conf.py leaves the successful health checks out of the access
+    log, and nothing else."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        spec = importlib.util.spec_from_file_location("gunicorn_conf", GUNICORN_CONF)
+        cls.conf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.conf)
+
+    def logged(self, path="/healthz/", status="200 OK", **headers):
+        """Whether the access log would get this request."""
+        resp = mock.Mock(status=status)
+        environ = {"PATH_INFO": path, **headers}
+        with mock.patch.object(self.conf.Logger, "access") as parent_access:
+            # an instance without gunicorn's config: only access() is used
+            logger = self.conf.AccessLogger.__new__(self.conf.AccessLogger)
+            logger.access(resp, None, environ, None)
+        return parent_access.called
+
+    def test_successful_health_check_is_left_out(self):
+        self.assertFalse(self.logged())
+        self.assertFalse(self.logged(status=200))
+
+    def test_failed_health_check_is_logged(self):
+        self.assertTrue(self.logged(status="503 Service Unavailable"))
+
+    def test_healthz_through_nginx_is_logged(self):
+        self.assertTrue(self.logged(HTTP_X_REAL_IP="203.0.113.7"))
+
+    def test_other_requests_are_logged(self):
+        self.assertTrue(self.logged(path="/api/products/"))
+
+    def test_gunicorn_uses_this_logger(self):
+        self.assertIs(self.conf.logger_class, self.conf.AccessLogger)
