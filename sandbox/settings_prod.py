@@ -52,7 +52,12 @@ LOGGING["loggers"]["oscar"]["level"] = LOG_LEVEL
 LOGGING["disable_existing_loggers"] = False
 
 # nginx sits in front of gunicorn; TLS may be terminated upstream of nginx.
-USE_X_FORWARDED_HOST = True
+# The site name comes from Host, which the host nginx sets ($host). Not from
+# X-Forwarded-Host: nginx does not set it, so it would be whatever the client
+# sends, and it goes into the absolute URLs (the return URLs given to Stripe).
+# ALLOWED_HOSTS limits it today; a wider ALLOWED_HOSTS would let a client send
+# the payer back to another site.
+USE_X_FORWARDED_HOST = False
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SESSION_COOKIE_SECURE = env.bool("SESSION_COOKIE_SECURE", default=True)
 CSRF_COOKIE_SECURE = env.bool("CSRF_COOKIE_SECURE", default=True)
