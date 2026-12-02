@@ -1,4 +1,6 @@
 # French labels of the khafa dashboard overrides (apps/dashboard/)
+# Labels that Oscar already translates (Products, Cancel, Line, ...) are not
+# repeated here.
 msgid ""
 msgstr ""
 "Language: fr\n"
@@ -9,3 +11,171 @@ msgstr ""
 
 msgid "Export products (CSV)"
 msgstr "Exporter les produits (CSV)"
+
+# Product import: page (templates/oscar/dashboard/catalogue/product_import*.html)
+msgid "Import products (CSV)"
+msgstr "Importer des produits (CSV)"
+
+msgid "The file has errors"
+msgstr "Le fichier contient des erreurs"
+
+msgid "%(created)s product(s) to create, %(updated)s to update."
+msgstr "%(created)s produit(s) à créer, %(updated)s à mettre à jour."
+
+msgid "Nothing has been imported. Fix these lines and send the file again:"
+msgstr "Rien n'a été importé. Corrigez ces lignes et renvoyez le fichier :"
+
+msgid "Line %(line)s"
+msgstr "Ligne %(line)s"
+
+msgid "Importing..."
+msgstr "Import en cours..."
+
+msgid "Confirm the import"
+msgstr "Confirmer l'import"
+
+msgid "Send a CSV file"
+msgstr "Envoyer un fichier CSV"
+
+msgid "Checking..."
+msgstr "Vérification..."
+
+msgid "Check the file"
+msgstr "Vérifier le fichier"
+
+msgid ""
+"Missing columns leave the products as they are; an empty cell clears an "
+"optional field. Categories that do not exist are created; product classes, "
+"partners and options must exist. Only images already on this site's media "
+"are attached. The id, dates, rating and allocated stock are not imported."
+msgstr ""
+"Une colonne absente laisse les produits tels quels ; une cellule vide efface "
+"un champ facultatif. Les catégories manquantes sont créées ; les classes de "
+"produit, partenaires et options doivent exister. Seules les images déjà "
+"présentes dans les médias du site sont rattachées. L'id, les dates, la note "
+"et le stock réservé ne sont pas importés."
+
+# Oscar leaves these two untranslated
+msgid "choose action"
+msgstr "choisir une action"
+
+msgid "Processing..."
+msgstr "Traitement..."
+
+# Product import: form and view (catalogue/forms.py, catalogue/views.py)
+msgid "CSV file"
+msgstr "Fichier CSV"
+
+msgid ""
+"The format of the CSV export: products are matched by UPC (or id without "
+"UPC), updated when they exist, created otherwise."
+msgstr ""
+"Le format de l'export CSV : les produits sont reconnus par leur UPC (ou leur "
+"id sans UPC), mis à jour s'ils existent, créés sinon."
+
+msgid "The file is larger than %s."
+msgstr "Le fichier dépasse %s."
+
+msgid "This import has expired: send the file again."
+msgstr "Cet import a expiré : renvoyez le fichier."
+
+msgid "Import done: %(created)d created, %(updated)d updated."
+msgstr "Import terminé : %(created)d créé(s), %(updated)d mis à jour."
+
+# Product import: messages of the report (catalogue/importers.py)
+msgid "The file is larger than 5 MB."
+msgstr "Le fichier dépasse 5 Mo."
+
+msgid "The file is empty."
+msgstr "Le fichier est vide."
+
+msgid "Unreadable CSV file: %s"
+msgstr "Fichier CSV illisible : %s"
+
+msgid "The file needs a \"upc\" or an \"id\" column."
+msgstr "Le fichier doit avoir une colonne « upc » ou « id »."
+
+msgid "Unknown column, ignored."
+msgstr "Colonne inconnue, ignorée."
+
+msgid "The file has more than %d lines."
+msgstr "Le fichier dépasse %d lignes."
+
+msgid "\"%(column)s\" differs from line %(line)d: ignored."
+msgstr "« %(column)s » diffère de la ligne %(line)d : ignoré."
+
+msgid "\"id\" must be a number."
+msgstr "« id » doit être un nombre."
+
+msgid ""
+"Product %(id)s has the UPC %(upc)s in the database, but none in the file: "
+"fill the UPC in, or empty the id to create a new product."
+msgstr ""
+"Le produit %(id)s a l'UPC %(upc)s en base, mais aucun dans le fichier : "
+"renseignez l'UPC, ou videz l'id pour créer un nouveau produit."
+
+msgid "Unknown structure \"%s\" (standalone, parent or child)."
+msgstr "Structure « %s » inconnue (standalone, parent ou child)."
+
+msgid "Unknown product class \"%s\"."
+msgstr "Classe de produit « %s » inconnue."
+
+msgid "The parent %s has an error."
+msgstr "Le parent %s est en erreur."
+
+msgid "Unknown parent \"%s\"."
+msgstr "Parent « %s » inconnu."
+
+msgid "The product class has no attribute \"%s\"."
+msgstr "La classe de produit n'a pas d'attribut « %s »."
+
+msgid "Attribute \"%s\" is not imported (file, image or entity)."
+msgstr "L'attribut « %s » n'est pas importé (fichier, image ou entité)."
+
+msgid "\"%s\" must be a number."
+msgstr "« %s » doit être un nombre."
+
+msgid "\"%s\" must be a date (YYYY-MM-DD)."
+msgstr "« %s » doit être une date (AAAA-MM-JJ)."
+
+msgid "\"%(label)s\" is not an option of \"%(code)s\"."
+msgstr "« %(label)s » n'est pas une option de « %(code)s »."
+
+msgid "A child product can't have a category assigned."
+msgstr "Une variante ne peut pas avoir de catégorie."
+
+msgid "A child product can't have options."
+msgstr "Une variante ne peut pas avoir d'options."
+
+msgid "Unknown option \"%s\"."
+msgstr "Option « %s » inconnue."
+
+msgid "Stock columns without a partner: ignored."
+msgstr "Colonnes de stock sans partenaire : ignorées."
+
+msgid "A parent product can't have stockrecords."
+msgstr "Un produit parent ne peut pas avoir de stock."
+
+msgid "Unknown partner \"%s\"."
+msgstr "Partenaire « %s » inconnu."
+
+msgid "Image not on this site's media, ignored: %s"
+msgstr "Image hors des médias du site, ignorée : %s"
+
+msgid "Image already used by another product, ignored: %s"
+msgstr "Image déjà utilisée par un autre produit, ignorée : %s"
+
+msgid "The recommended product %s has an error."
+msgstr "Le produit recommandé %s est en erreur."
+
+msgid "Unknown recommended product \"%s\"."
+msgstr "Produit recommandé « %s » inconnu."
+
+msgid "\"%s\" must be 1 or 0."
+msgstr "« %s » doit valoir 1 ou 0."
+
+msgid "\"%s\" must be a whole number."
+msgstr "« %s » doit être un nombre entier."
+
+msgid "\"%s\" must be a date and time (YYYY-MM-DD HH:MM)."
+msgstr "« %s » doit être une date et une heure (AAAA-MM-JJ HH:MM)."

@@ -1,0 +1,590 @@
+import csv
+import io
+import shutil
+import tempfile
+from decimal import Decimal as D
+from unittest import mock
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from oscar.core.loading import get_model
+from oscar.test.factories import (
+    AttributeOptionFactory,
+    AttributeOptionGroupFactory,
+    ProductAttributeFactory,
+    ProductClassFactory,
+    create_product,
+    create_stockrecord,
+)
+
+from apps.dashboard.catalogue.importers import ProductCsvImporter
+from apps.tests_search_signals import TemporaryIndexMixin
+
+Category = get_model("catalogue", "Category")
+Option = get_model("catalogue", "Option")
+Partner = get_model("partner", "Partner")
+Product = get_model("catalogue", "Product")
+ProductImage = get_model("catalogue", "ProductImage")
+StockRecord = get_model("partner", "StockRecord")
+
+User = get_user_model()
+
+
+def make_csv(rows, delimiter=";", encoding="utf-8-sig"):
+    """CSV bytes from dicts; the header is the keys of the first row."""
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=list(rows[0]), delimiter=delimiter)
+    writer.writeheader()
+    writer.writerows(rows)
+    return output.getvalue().encode(encoding)
+
+
+def book(**values):
+    row = {
+        "upc": "111",
+        "structure": "standalone",
+        "parent_upc": "",
+        "title": "Snow Crash",
+        "product_class": "Book",
+        "categories": "Books > Fiction",
+        "is_public": "1",
+        "partner": "Book partner",
+        "partner_sku": "SKU-111",
+        "price": "17.99",
+        "currency": "EUR",
+        "num_in_stock": "5",
+    }
+    row.update(values)
+    return row
+
+
+class ImporterTestCase(TestCase):
+    def setUp(self):
+        self.book_class = ProductClassFactory(name="Book")
+        self.partner = Partner.objects.create(name="Book partner")
+
+    def run_import(self, rows_or_bytes, dry_run=False, **kwargs):
+        content = (
+            rows_or_bytes
+            if isinstance(rows_or_bytes, bytes)
+            else make_csv(rows_or_bytes, **kwargs)
+        )
+        return ProductCsvImporter().run(content, dry_run=dry_run)
+
+    def assertImported(self, report, created=0, updated=0):
+        self.assertEqual(report.errors, [])
+        self.assertEqual((report.created, report.updated), (created, updated))
+
+
+class ProductCsvImporterTest(ImporterTestCase):
+    def test_creates_a_product_with_its_stock_and_categories(self):
+        report = self.run_import([book()])
+
+        self.assertImported(report, created=1)
+        self.assertTrue(report.committed)
+        product = Product.objects.get(upc="111")
+        self.assertEqual(product.title, "Snow Crash")
+        self.assertEqual(product.product_class, self.book_class)
+        self.assertEqual(product.slug, "snow-crash")
+        self.assertEqual(
+            [category.full_name for category in product.categories.all()],
+            ["Books > Fiction"],
+        )
+        record = product.stockrecords.get()
+        self.assertEqual(
+            (record.partner, record.partner_sku, record.price, record.num_in_stock),
+            (self.partner, "SKU-111", D("17.99"), 5),
+        )
+        self.assertEqual(record.price_currency, "EUR")
+
+    def test_updates_the_product_with_the_same_upc(self):
+        product = create_product(
+            upc="111",
+            title="Old title",
+            product_class="Book",
+            partner_name="Book partner",
+            partner_sku="SKU-111",
+            price=D("1.00"),
+            num_in_stock=1,
+        )
+        product.stockrecords.update(num_allocated=2)
+
+        report = self.run_import([book(title="Snow Crash", price="19,50")])
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(Product.objects.count(), 1)
+        product.refresh_from_db()
+        self.assertEqual(product.title, "Snow Crash")
+        record = product.stockrecords.get()
+        self.assertEqual((record.price, record.num_in_stock), (D("19.50"), 5))
+        self.assertEqual(record.num_allocated, 2)  # belongs to the orders
+
+    def test_preview_writes_nothing(self):
+        report = self.run_import([book()], dry_run=True)
+
+        self.assertImported(report, created=1)
+        self.assertFalse(report.committed)
+        self.assertFalse(Product.objects.exists())
+        self.assertFalse(Category.objects.exists())
+
+    def test_a_missing_column_leaves_the_field_as_it_is(self):
+        product = create_product(
+            upc="111",
+            title="Snow Crash",
+            partner_name="Book partner",
+            partner_sku="SKU-111",
+            price=D("1.00"),
+        )
+        product.description = "Kept"
+        product.save()
+
+        report = self.run_import(
+            [{"upc": "111", "partner": "Book partner", "price": "2.00"}]
+        )
+
+        self.assertImported(report, updated=1)
+        product.refresh_from_db()
+        self.assertEqual(product.description, "Kept")
+        self.assertEqual(product.stockrecords.get().price, D("2.00"))
+
+    def test_the_upc_wins_over_the_id(self):
+        other = create_product(upc="OTHER", title="Other")
+
+        report = self.run_import([book(id=str(other.pk), upc="NEW")])
+
+        self.assertImported(report, created=1)
+        other.refresh_from_db()
+        self.assertEqual(other.title, "Other")
+
+    def test_matches_by_id_without_upc(self):
+        product = create_product(upc=None, title="No UPC", product_class="Book")
+
+        report = self.run_import(
+            [{"id": str(product.pk), "upc": "", "title": "Renamed"}]
+        )
+
+        self.assertImported(report, updated=1)
+        product.refresh_from_db()
+        self.assertEqual(product.title, "Renamed")
+
+    def test_an_id_of_a_product_with_a_upc_is_refused_when_the_file_has_none(self):
+        product = create_product(upc="111", title="Snow Crash")
+
+        report = self.run_import([{"id": str(product.pk), "upc": "", "title": "X"}])
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("111", report.errors[0].text)
+        product.refresh_from_db()
+        self.assertEqual(product.title, "Snow Crash")
+
+    def test_one_product_per_upc_and_one_stockrecord_per_line(self):
+        Partner.objects.create(name="Other partner")
+
+        report = self.run_import(
+            [
+                book(),
+                book(partner="Other partner", partner_sku="O-111", price="18.00"),
+            ]
+        )
+
+        self.assertImported(report, created=1)
+        self.assertEqual(
+            sorted(StockRecord.objects.values_list("partner__name", "price")),
+            [("Book partner", D("17.99")), ("Other partner", D("18.00"))],
+        )
+
+    def test_children_after_their_parent_wherever_they_are(self):
+        Category.add_root(name="Clothing")
+        ProductClassFactory(name="Clothing")
+        report = self.run_import(
+            [
+                book(
+                    upc="TS-M",
+                    structure="child",
+                    parent_upc="TS",
+                    title="T-shirt M",
+                    product_class="",
+                    categories="",
+                    partner_sku="TS-M",
+                ),
+                book(
+                    upc="TS",
+                    structure="parent",
+                    title="T-shirt",
+                    product_class="Clothing",
+                    categories="Clothing",
+                    partner="",
+                    partner_sku="",
+                    price="",
+                    currency="",
+                    num_in_stock="",
+                ),
+            ]
+        )
+
+        self.assertImported(report, created=2)
+        child = Product.objects.get(upc="TS-M")
+        self.assertEqual(child.parent.upc, "TS")
+        self.assertTrue(child.parent.is_parent)
+        self.assertEqual(child.stockrecords.get().partner_sku, "TS-M")
+
+    def test_creates_the_missing_categories(self):
+        books = Category.add_root(name="Books")
+
+        self.run_import([book(categories="Books > Fiction > Cyberpunk | Comics")])
+
+        product = Product.objects.get(upc="111")
+        self.assertEqual(
+            sorted(category.full_name for category in product.categories.all()),
+            ["Books > Fiction > Cyberpunk", "Comics"],
+        )
+        books.refresh_from_db()
+        self.assertEqual(books.get_children().get().name, "Fiction")
+
+    def test_categories_are_replaced(self):
+        product = create_product(upc="111", product_class="Book")
+        product.categories.add(Category.add_root(name="Old"))
+
+        self.run_import([book(categories="Books")])
+
+        self.assertEqual(
+            [category.name for category in product.categories.all()], ["Books"]
+        )
+
+    def test_errors_roll_everything_back_and_give_the_line(self):
+        report = self.run_import(
+            [
+                book(),
+                book(upc="222", product_class="Unknown"),
+                book(upc="333", partner="Unknown partner", partner_sku="S3"),
+                book(upc="444", price="cheap", partner_sku="S4"),
+            ]
+        )
+
+        self.assertFalse(report.committed)
+        self.assertEqual([error.line for error in report.errors], [3, 4, 5])
+        self.assertIn("Unknown", report.errors[0].text)
+        self.assertIn("Unknown partner", report.errors[1].text)
+        self.assertIn("price", report.errors[2].text)
+        self.assertFalse(Product.objects.exists())
+
+    def test_unknown_option_is_an_error(self):
+        report = self.run_import([book(product_options="Gift wrap")])
+        self.assertEqual(len(report.errors), 1)
+
+        Option.objects.create(name="Gift wrap")
+        report = self.run_import([book(product_options="Gift wrap")])
+        self.assertImported(report, created=1)
+        self.assertEqual(
+            [option.name for option in Product.objects.get().product_options.all()],
+            ["Gift wrap"],
+        )
+
+    def test_a_duplicate_code_is_an_error(self):
+        create_product(upc="OTHER", code="SC-1")
+        report = self.run_import([book(code="SC-1")])
+        self.assertEqual([error.line for error in report.errors], [2])
+        self.assertIn("code", report.errors[0].text)
+
+    def test_a_used_partner_sku_is_an_error(self):
+        create_product(upc="OTHER", partner_name="Book partner", partner_sku="SKU-111")
+        report = self.run_import([book()])
+        self.assertEqual(len(report.errors), 1)
+        self.assertFalse(Product.objects.filter(upc="111").exists())
+
+    def test_recommended_products_in_the_file_order(self):
+        create_product(upc="R1", title="R1")
+        report = self.run_import(
+            [book(recommended_products="R2 | R1"), book(upc="R2", partner_sku="S2")]
+        )
+
+        self.assertImported(report, created=2)
+        product = Product.objects.get(upc="111")
+        self.assertEqual(
+            [p.upc for p in product.sorted_recommended_products], ["R2", "R1"]
+        )
+
+    def test_attributes(self):
+        group = AttributeOptionGroupFactory(name="Bindings")
+        AttributeOptionFactory(group=group, option="Paperback")
+        ProductAttributeFactory(
+            product_class=self.book_class, code="pages", type="integer"
+        )
+        ProductAttributeFactory(
+            product_class=self.book_class,
+            code="binding",
+            type="option",
+            option_group=group,
+        )
+        ProductAttributeFactory(
+            product_class=self.book_class, code="signed", type="boolean"
+        )
+
+        report = self.run_import(
+            [
+                book(
+                    **{
+                        "attr:pages": "320",
+                        "attr:binding": "Paperback",
+                        "attr:signed": "0",
+                    }
+                )
+            ]
+        )
+
+        self.assertImported(report, created=1)
+        product = Product.objects.get()
+        self.assertEqual(product.attr.pages, 320)
+        self.assertEqual(product.attr.binding.option, "Paperback")
+        self.assertIs(product.attr.signed, False)
+
+    def test_unknown_attribute_option_is_an_error(self):
+        group = AttributeOptionGroupFactory(name="Bindings")
+        ProductAttributeFactory(
+            product_class=self.book_class,
+            code="binding",
+            type="option",
+            option_group=group,
+        )
+        report = self.run_import([book(**{"attr:binding": "Hardcover"})])
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("Hardcover", report.errors[0].text)
+
+    def test_excel_file_in_windows_1252_with_commas(self):
+        report = self.run_import([book(title="Été")], delimiter=",", encoding="cp1252")
+        self.assertImported(report, created=1)
+        self.assertEqual(Product.objects.get().title, "Été")
+
+    def test_neutralised_formulas_are_restored(self):
+        self.run_import([book(title="'=1+1")])
+        self.assertEqual(Product.objects.get().title, "=1+1")
+
+    def test_ignored_and_unknown_columns(self):
+        product = create_product(
+            upc="111", partner_name="Book partner", partner_sku="SKU-111"
+        )
+        product.stockrecords.update(num_allocated=3)
+
+        report = self.run_import(
+            [
+                {
+                    "upc": "111",
+                    "partner": "Book partner",
+                    "num_allocated": "0",
+                    "rating": "5",
+                    "colour": "red",
+                }
+            ]
+        )
+
+        self.assertImported(report, updated=1)
+        self.assertEqual([warning.key for warning in report.warnings], ["colour"])
+        self.assertEqual(product.stockrecords.get().num_allocated, 3)
+
+    def test_needs_a_key_column(self):
+        report = self.run_import([{"title": "Snow Crash"}])
+        self.assertEqual(len(report.errors), 1)
+        self.assertEqual(report.errors[0].line, 1)
+
+    def test_round_trip_with_the_export(self):
+        staff = User.objects.create_user(
+            "staff", "s@example.com", "pw", is_staff=True, is_superuser=True
+        )
+        self.client.force_login(staff)
+        books = Category.add_root(name="Books")
+        product = create_product(
+            upc="111",
+            title="Snow Crash",
+            product_class="Book",
+            partner_name="Book partner",
+            partner_sku="SKU-111",
+            price=D("17.99"),
+            num_in_stock=5,
+        )
+        product.categories.add(books)
+        create_stockrecord(product, price=D("6.00"), partner_name="Other partner")
+        response = self.client.post(
+            reverse("dashboard:catalogue-product-list"),
+            {"action": "export_products_csv", "selected_product": [product.pk]},
+        )
+        self.assertEqual(response.status_code, 200)
+        exported = b"".join(response.streaming_content)
+        edited = exported.decode("utf-8-sig").replace("Snow Crash", "Snow Crash 2")
+
+        report = self.run_import(edited.encode("utf-8-sig"))
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(Product.objects.count(), 1)
+        self.assertEqual(StockRecord.objects.count(), 2)
+        product.refresh_from_db()
+        self.assertEqual(product.title, "Snow Crash 2")
+        self.assertEqual(
+            [category.name for category in product.categories.all()], ["Books"]
+        )
+
+
+class ProductImageImportTest(ImporterTestCase):
+    def setUp(self):
+        super().setUp()
+        media_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media_root, ignore_errors=True)
+        settings_override = override_settings(MEDIA_ROOT=media_root)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        default_storage.save("images/products/a.jpg", ContentFile(b"jpg"))
+
+    def test_attaches_the_images_of_this_site(self):
+        report = self.run_import(
+            [book(images="https://shop.example/media/images/products/a.jpg")]
+        )
+
+        self.assertImported(report, created=1)
+        self.assertEqual(
+            [image.original.name for image in Product.objects.get().images.all()],
+            ["images/products/a.jpg"],
+        )
+
+    def test_an_image_already_attached_is_not_added_again(self):
+        self.run_import([book(images="/media/images/products/a.jpg")])
+        self.run_import([book(images="/media/images/products/a.jpg")])
+        self.assertEqual(ProductImage.objects.count(), 1)
+
+    def test_never_downloads_other_images(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            report = self.run_import(
+                [
+                    book(
+                        images="https://cdn.example/x.jpg"
+                        " | /media/images/products/missing.jpg"
+                        " | /media/../settings.py"
+                    )
+                ]
+            )
+
+        urlopen.assert_not_called()
+        self.assertImported(report, created=1)
+        self.assertEqual(len(report.warnings), 3)
+        self.assertFalse(ProductImage.objects.exists())
+
+    def test_an_image_of_another_product_is_not_shared(self):
+        other = create_product(upc="OTHER")
+        ProductImage.objects.create(product=other, original="images/products/a.jpg")
+
+        report = self.run_import([book(images="/media/images/products/a.jpg")])
+
+        self.assertImported(report, created=1)
+        self.assertEqual(len(report.warnings), 1)
+        self.assertEqual(ProductImage.objects.count(), 1)
+
+
+class ProductImportIndexingTest(TemporaryIndexMixin, ImporterTestCase):
+    def test_the_preview_indexes_nothing(self):
+        self.run_import([book()], dry_run=True)
+        self.assertEqual(self.indexed_titles(), [])
+
+    def test_the_import_indexes_after_the_commit(self):
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            self.run_import([book()])
+        self.assertEqual(self.indexed_titles(), [])
+
+        for callback in callbacks:
+            callback()
+
+        self.assertEqual(self.indexed_titles(), ["Snow Crash"])
+
+
+class ProductImportViewTest(ImporterTestCase):
+    url = reverse("dashboard:catalogue-product-import")
+    list_url = reverse("dashboard:catalogue-product-list")
+
+    def setUp(self):
+        super().setUp()
+        self.staff = User.objects.create_user(
+            "staff", "staff@example.com", "pw", is_staff=True, is_superuser=True
+        )
+        self.client.force_login(self.staff)
+
+    def upload(self, rows, name="produits.csv"):
+        return self.client.post(
+            self.url, {"file": ContentFile(make_csv(rows), name=name)}
+        )
+
+    def test_preview_then_confirm(self):
+        response = self.upload([book()])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["report"].created, 1)
+        token = response.context["token"]
+        self.assertTrue(token)
+        self.assertContains(response, "Snow Crash")
+        self.assertFalse(Product.objects.exists())
+
+        response = self.client.post(self.url, {"token": token})
+
+        self.assertRedirects(response, self.list_url, fetch_redirect_response=False)
+        self.assertTrue(Product.objects.filter(upc="111").exists())
+        # the token is used once
+        response = self.client.post(self.url, {"token": token})
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        self.assertEqual(Product.objects.count(), 1)
+
+    def test_a_file_with_errors_cannot_be_confirmed(self):
+        response = self.upload([book(product_class="Unknown")])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["token"])
+        self.assertContains(response, "Unknown")
+        self.assertNotContains(response, 'name="token"')
+
+    def test_only_csv_files(self):
+        response = self.upload([book()], name="produits.xlsx")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["form"].errors)
+        self.assertNotIn("report", response.context)
+
+    def test_an_unknown_token_sends_back_to_the_form(self):
+        response = self.client.post(self.url, {"token": "0" * 32})
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        response = self.client.post(self.url, {"token": "../../x"})
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+
+    def test_the_token_of_another_user_is_refused(self):
+        token = self.upload([book()]).context["token"]
+        other = User.objects.create_user(
+            "other", "other@example.com", "pw", is_staff=True, is_superuser=True
+        )
+        self.client.force_login(other)
+
+        response = self.client.post(self.url, {"token": token})
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(Product.objects.exists())
+
+    def test_the_button_is_next_to_the_bulk_actions(self):
+        create_product(upc="111")
+        response = self.client.get(self.list_url)
+        self.assertContains(response, 'id="product-import-button"')
+        self.assertContains(response, self.url)
+
+    def test_the_button_without_products(self):
+        response = self.client.get(self.list_url)
+        self.assertContains(response, 'id="product-import-button"')
+
+    def test_partner_users_cannot_import(self):
+        partner_user = User.objects.create_user("partner", "p@example.com", "pw")
+        partner_user.user_permissions.add(
+            Permission.objects.get(codename="dashboard_access")
+        )
+        create_product(upc="MINE", partner_name="Mine", partner_users=[partner_user])
+        self.client.force_login(partner_user)
+
+        response = self.client.get(self.list_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'id="product-import-button"')
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.upload([book()]).status_code, 403)

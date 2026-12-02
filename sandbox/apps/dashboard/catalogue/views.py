@@ -1,0 +1,82 @@
+import re
+import uuid
+
+from django.contrib import messages
+from django.core.cache import cache
+from django.http import Http404
+from django.shortcuts import redirect
+from django.urls import reverse
+from django.utils.translation import gettext_lazy as _
+from django.views.generic import FormView
+
+from oscar.core.loading import get_class
+
+ProductImportForm = get_class("dashboard.catalogue.forms", "ProductImportForm")
+ProductCsvImporter = get_class("dashboard.catalogue.importers", "ProductCsvImporter")
+
+TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+class ProductImportView(FormView):
+    """Import products from a CSV file in the format of the export, in two
+    steps: the file sent is checked (a run rolled back) and its preview shown;
+    "Confirm the import" then runs it for good, in one transaction.
+
+    Between the two steps the file waits in the cache, shared by the gunicorn
+    workers, for an hour, under a random token tied to the user."""
+
+    template_name = "oscar/dashboard/catalogue/product_import.html"
+    form_class = ProductImportForm
+    cache_timeout = 3600
+
+    @staticmethod
+    def cache_key(token):
+        return f"dashboard:product-import:{token}"
+
+    def post(self, request, *args, **kwargs):
+        if "token" in request.POST:
+            return self.confirm(request.POST["token"])
+        return super().post(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        upload = form.cleaned_data["file"]
+        content = upload.read()
+        report = ProductCsvImporter().run(content, dry_run=True)
+        token = None
+        if report.is_valid:
+            token = uuid.uuid4().hex
+            cache.set(
+                self.cache_key(token),
+                {"user": self.request.user.pk, "name": upload.name, "content": content},
+                self.cache_timeout,
+            )
+        return self.render_to_response(
+            self.get_context_data(
+                form=form, report=report, token=token, filename=upload.name
+            )
+        )
+
+    def confirm(self, token):
+        pending = cache.get(self.cache_key(token)) if TOKEN_RE.match(token) else None
+        if pending is None:
+            messages.error(
+                self.request,
+                _("This import has expired: send the file again."),
+            )
+            return redirect("dashboard:catalogue-product-import")
+        if pending["user"] != self.request.user.pk:
+            raise Http404
+
+        report = ProductCsvImporter().run(pending["content"], dry_run=False)
+        if not report.committed:
+            # the database changed since the preview
+            return self.render_to_response(
+                self.get_context_data(report=report, filename=pending["name"])
+            )
+        cache.delete(self.cache_key(token))
+        messages.success(
+            self.request,
+            _("Import done: %(created)d created, %(updated)d updated.")
+            % {"created": report.created, "updated": report.updated},
+        )
+        return redirect(reverse("dashboard:catalogue-product-list"))

@@ -1,0 +1,7 @@
+{% load i18n %}
+{# Same rule as the permission of the import view (apps/dashboard/catalogue/apps.py) #}
+{% if request.user.is_staff and perms.catalogue.view_product and perms.catalogue.add_product and perms.catalogue.change_product %}
+    <a href="{% url 'dashboard:catalogue-product-import' %}" class="btn btn-secondary {{ extra_class }}" id="product-import-button">
+        <i class="fas fa-file-upload"></i> {% trans "Import products (CSV)" %}
+    </a>
+{% endif %}

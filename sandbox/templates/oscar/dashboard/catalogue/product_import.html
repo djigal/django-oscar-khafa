@@ -1,0 +1,130 @@
+{% extends 'oscar/dashboard/layout.html' %}
+{% load i18n %}
+
+{% block body_class %}{{ block.super }} catalogue{% endblock %}
+
+{% block title %}
+    {% trans "Import products (CSV)" %} | {{ block.super }}
+{% endblock %}
+
+{% block breadcrumbs %}
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item">
+                <a href="{% url 'dashboard:index' %}">{% trans "Dashboard" %}</a>
+            </li>
+            <li class="breadcrumb-item">
+                <a href="{% url 'dashboard:catalogue-product-list' %}">{% trans "Products" %}</a>
+            </li>
+            <li class="breadcrumb-item active" aria-current="page">
+                {% trans "Import products (CSV)" %}
+            </li>
+        </ol>
+    </nav>
+{% endblock %}
+
+{% block header %}
+    <div class="page-header">
+        <h1>{% trans "Import products (CSV)" %}</h1>
+    </div>
+{% endblock header %}
+
+{% block dashboard_content %}
+    {% if report %}
+        {% block import_preview %}
+            <div class="table-header">
+                <h3><i class="fas fa-search"></i>
+                    {% if token %}{% trans "Preview" %}{% else %}{% trans "The file has errors" %}{% endif %}
+                    {% if filename %}<small class="text-muted">{{ filename }}</small>{% endif %}
+                </h3>
+            </div>
+            <div class="card card-body mb-3">
+                <p class="mb-2">
+                    {% blocktrans with created=report.created updated=report.updated %}{{ created }} product(s) to create, {{ updated }} to update.{% endblocktrans %}
+                </p>
+
+                {% if report.errors %}
+                    <div class="alert alert-danger">
+                        <p><strong>{% trans "Nothing has been imported. Fix these lines and send the file again:" %}</strong></p>
+                        <ul class="mb-0">
+                            {% for error in report.errors %}
+                                <li>{% if error.line %}{% blocktrans with line=error.line %}Line {{ line }}{% endblocktrans %}{% if error.key %} ({{ error.key }}){% endif %}: {% endif %}{{ error.text }}</li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                {% endif %}
+
+                {% if report.warnings %}
+                    <div class="alert alert-warning">
+                        <ul class="mb-0">
+                            {% for warning in report.warnings %}
+                                <li>{% if warning.line %}{% blocktrans with line=warning.line %}Line {{ line }}{% endblocktrans %}{% if warning.key %} ({{ warning.key }}){% endif %}: {% endif %}{{ warning.text }}</li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                {% endif %}
+
+                {% if report.products %}
+                    <table class="table table-striped table-bordered table-sm">
+                        <thead>
+                            <tr>
+                                <th>{% trans "Line" %}</th>
+                                <th>{% trans "UPC" %}</th>
+                                <th>{% trans "Title" %}</th>
+                                <th>{% trans "Action" %}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for product in report.products %}
+                                <tr>
+                                    <td>{{ product.line }}</td>
+                                    <td>{{ product.upc|default:"-" }}</td>
+                                    <td>{{ product.title }}</td>
+                                    <td>
+                                        {% if product.created %}
+                                            <span class="badge badge-success">{% trans "Create" %}</span>
+                                        {% else %}
+                                            <span class="badge badge-info">{% trans "Update" %}</span>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                {% endif %}
+
+                {% if token %}
+                    <form method="post" class="d-flex">
+                        {% csrf_token %}
+                        <input type="hidden" name="token" value="{{ token }}">
+                        <button type="submit" class="btn btn-primary" data-loading-text="{% trans 'Importing...' %}">
+                            <i class="fas fa-check"></i> {% trans "Confirm the import" %}
+                        </button>
+                        <a href="{% url 'dashboard:catalogue-product-import' %}" class="btn btn-secondary ml-2">{% trans "Cancel" %}</a>
+                    </form>
+                {% endif %}
+            </div>
+        {% endblock import_preview %}
+    {% endif %}
+
+    {% if not token %}
+        {% block import_form %}
+            <div class="table-header">
+                <h3><i class="fas fa-file-upload"></i> {% trans "Send a CSV file" %}</h3>
+            </div>
+            <div class="card card-body">
+                <form method="post" enctype="multipart/form-data">
+                    {% csrf_token %}
+                    {% include "oscar/dashboard/partials/form_fields.html" with form=form %}
+                    <p class="text-muted small">
+                        {% blocktrans %}Missing columns leave the products as they are; an empty cell clears an optional field. Categories that do not exist are created; product classes, partners and options must exist. Only images already on this site's media are attached. The id, dates, rating and allocated stock are not imported.{% endblocktrans %}
+                    </p>
+                    <button type="submit" class="btn btn-primary" data-loading-text="{% trans 'Checking...' %}">
+                        <i class="fas fa-search"></i> {% trans "Check the file" %}
+                    </button>
+                    <a href="{% url 'dashboard:catalogue-product-list' %}" class="btn btn-secondary ml-2">{% trans "Cancel" %}</a>
+                </form>
+            </div>
+        {% endblock import_form %}
+    {% endif %}
+{% endblock dashboard_content %}
