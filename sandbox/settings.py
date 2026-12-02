@@ -371,8 +371,6 @@ MESSAGE_TAGS = {
     messages.ERROR: 'danger'
 }
 
-HAYSTACK_SIGNAL_PROCESSOR = 'haystack.signals.RealtimeSignalProcessor'
-
 # Woosh settings
 HAYSTACK_CONNECTIONS = {
     'default': {
@@ -405,6 +403,10 @@ INTERNAL_IPS = ['127.0.0.1', '::1']
 # ==============
 
 from oscar.defaults import *
+
+# Real time indexing that an import can put off until its commit
+# (apps/search_signals.py); after oscar.defaults, which sets its own
+HAYSTACK_SIGNAL_PROCESSOR = 'apps.search_signals.DeferrableSignalProcessor'
 
 # Meta
 # ====
