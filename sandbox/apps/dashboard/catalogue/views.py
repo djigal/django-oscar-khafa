@@ -75,7 +75,11 @@ class ProductImportView(FormView):
             # the database changed since the preview: the file has to be sent
             # again, after the corrections
             return self.render_to_response(
-                self.get_context_data(report=report, filename=pending["name"])
+                self.get_context_data(
+                    form=self.form_class(),  # not bound to the token-only POST
+                    report=report,
+                    filename=pending["name"],
+                )
             )
         messages.success(
             self.request,

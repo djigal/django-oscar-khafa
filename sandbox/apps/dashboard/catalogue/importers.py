@@ -14,6 +14,7 @@ included. The search index is updated after the commit only
 import csv
 import datetime
 import io
+import re
 from functools import partial
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -64,6 +65,8 @@ ProductRecommendation = get_model("catalogue", "ProductRecommendation")
 StockRecord = get_model("partner", "StockRecord")
 
 MAX_BYTES = 5 * 1024 * 1024
+# a UPC that Excel saved as a number in scientific notation: "9,78123E+12"
+SCIENTIFIC_NOTATION_RE = re.compile(r"^\d+(?:[.,]\d+)?E[+-]?\d+$", re.IGNORECASE)
 MAX_ROWS = 2000  # stays well under nginx's 60 s
 
 # exported, but not imported: the id only matches a product, the others are
@@ -199,6 +202,7 @@ class ProductCsvImporter:
         self._options = {}
         self.header = []
         self.by_key = {}  # ("upc", UPC) or ("id", id) -> ProductRows of the file
+        self.previous_titles = {}  # id(product) -> its title before the import
 
     # ------------------------------------------------------------------ run
 
@@ -215,22 +219,16 @@ class ProductCsvImporter:
                 if dry_run or not self.report.is_valid:
                     transaction.set_rollback(True)
                 else:
-                    # robust: the import is committed even if the index or the
-                    # mail server fails
-                    transaction.on_commit(
-                        partial(self.after_commit, changes, alerted), robust=True
-                    )
+                    # robust and separate: the import stays committed, and the
+                    # alerts go out, even if the index fails (Whoosh lock)
+                    processor = apps.get_app_config("haystack").signal_processor
+                    if hasattr(processor, "flush"):
+                        transaction.on_commit(
+                            partial(processor.flush, changes), robust=True
+                        )
+                    transaction.on_commit(partial(send_alerts, alerted), robust=True)
         self.report.committed = not dry_run and self.report.is_valid
         return self.report
-
-    @staticmethod
-    def after_commit(changes, alerted):
-        """Index the imported products, then send the "back in stock" alerts
-        of the products whose stock was saved."""
-        processor = apps.get_app_config("haystack").signal_processor
-        if hasattr(processor, "flush"):
-            processor.flush(changes)
-        send_alerts(alerted)
 
     # ----------------------------------------------------------------- read
 
@@ -281,11 +279,15 @@ class ProductCsvImporter:
                     return []
                 if not any(cell.strip() for cell in cells):
                     continue
+                # Excel drops the empty cells at the end of some lines: a
+                # missing cell is an empty one, for every column alike
+                cells = cells + [""] * (len(header) - len(cells))
                 row = {
                     name: unneutralise(cell.strip())
                     for name, cell in zip(header, cells)
                     if name
                 }
+                self.check_references(row, line)
                 key = self.row_key(row, line)
                 groups.setdefault(key, ProductRows(key, [])).rows.append((line, row))
         except csv.Error as error:
@@ -295,6 +297,24 @@ class ProductCsvImporter:
         for group in groups.values():
             self.check_consistent(group)
         return list(groups.values())
+
+    def check_references(self, row, line):
+        """Excel shows a long numeric UPC as "9,78123E+12" and saves the CSV
+        that way, unless the column is formatted as text: such a UPC would
+        match nothing, and the product would be created again."""
+        references = [row.get("upc", ""), row.get("parent_upc", "")]
+        references += split_multi(row.get("recommended_products", ""))
+        for reference in references:
+            if SCIENTIFIC_NOTATION_RE.match(reference):
+                self.report.error(
+                    line,
+                    row.get("upc") or row.get("id") or "",
+                    _(
+                        '"%s" was turned into a number by Excel: format the '
+                        "UPC columns as text and export again."
+                    )
+                    % reference,
+                )
 
     @staticmethod
     def row_key(row, line):
@@ -370,6 +390,8 @@ class ProductCsvImporter:
         row = group.first
         product, created = self.find_product(group)
         group.product, group.created = product, created
+        # what the export wrote on the lines of its variants (set_child_fields)
+        self.previous_titles[id(product)] = product.title
 
         self.set_product_fields(product, row, created)
         self.set_attributes(product, group)
@@ -397,6 +419,8 @@ class ProductCsvImporter:
         kind, value = group.key
         if kind == "upc":
             product = Product.objects.filter(upc=value).first()
+            if product is None:
+                product = self.find_without_upc(group)
         elif kind == "id":
             product = self.find_by_id(value)
         else:
@@ -404,6 +428,24 @@ class ProductCsvImporter:
         if product is not None:
             return product, False
         return Product(), True
+
+    def find_without_upc(self, group):
+        """A UPC typed in for a product that had none: the product with the
+        id of the line, if it has no UPC, gets it (otherwise a copy would be
+        created). Its id may come from another database: the warning shows
+        it in the preview."""
+        value = group.first.get("id", "")
+        if not value.isdigit():
+            return None
+        product = Product.objects.filter(pk=int(value), upc__isnull=True).first()
+        if product is not None:
+            self.report.warning(
+                group.line,
+                group.label,
+                _('UPC given to product %(id)s ("%(title)s"), which had none.')
+                % {"id": value, "title": product.get_title()},
+            )
+        return product
 
     def find_by_id(self, value):
         try:
@@ -470,7 +512,10 @@ class ProductCsvImporter:
             raise RowError(
                 _('A child product takes the class of its parent, not "%s".') % name
             )
-        if row.get("title") == parent.title:
+        # the export writes the parent's title on a variant without its own:
+        # the one before the import, if the file also renames the parent
+        inherited = {parent.title, self.previous_titles.get(id(parent), parent.title)}
+        if row.get("title") in inherited:
             product.title = ""  # keeps following the parent's title
 
     def product_class(self, name):

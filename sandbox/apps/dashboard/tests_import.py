@@ -25,6 +25,7 @@ from oscar.test.factories import (
 )
 
 from apps.dashboard.catalogue.importers import ProductCsvImporter
+from apps.search_signals import DeferrableSignalProcessor
 from apps.tests_search_signals import TemporaryIndexMixin
 
 Category = get_model("catalogue", "Category")
@@ -564,6 +565,102 @@ class ProductCsvImporterTest(ImporterTestCase):
         )
         self.assertImported(report, updated=2)
 
+    def test_a_upc_typed_in_for_a_product_without_one_updates_it(self):
+        product = create_product(upc=None, title="No UPC", product_class="Book")
+
+        report = self.run_import([book(id=str(product.pk), upc="P1", title="No UPC")])
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(len(report.warnings), 1)
+        self.assertEqual(Product.objects.count(), 1)
+        product.refresh_from_db()
+        self.assertEqual(product.upc, "P1")
+
+    def test_the_id_of_a_product_with_another_upc_creates_a_product(self):
+        other = create_product(upc="OTHER", title="Other")
+        report = self.run_import([book(id=str(other.pk), upc="P1")])
+        self.assertImported(report, created=1)
+        other.refresh_from_db()
+        self.assertEqual(other.upc, "OTHER")
+
+    def test_renaming_a_parent_keeps_its_variants_following_it(self):
+        ProductClassFactory(name="Clothing")
+        parent = create_product(
+            upc="TS", title="T-shirt", structure="parent", product_class="Clothing"
+        )
+        parent.categories.add(Category.add_root(name="Clothing"))
+        child = create_product(upc="TS-M", title="", parent=parent)
+        exported = self.export_rows(parent).decode("utf-8-sig")
+        # only the parent's line is renamed: the variant's still says "T-shirt"
+        lines = exported.splitlines()
+        lines = [
+            (
+                line.replace(";T-shirt;", ";T-shirt bio;")
+                if line.startswith(f"{parent.pk};")
+                else line
+            )
+            for line in lines
+        ]
+
+        report = self.run_import(("\r\n".join(lines) + "\r\n").encode("utf-8-sig"))
+
+        self.assertImported(report, updated=2)
+        child.refresh_from_db()
+        self.assertEqual(child.title, "")
+        self.assertEqual(child.get_title(), "T-shirt bio")
+
+    def test_upcs_turned_into_numbers_by_excel_are_refused(self):
+        create_product(upc="9781234567890", title="Snow Crash")
+
+        report = self.run_import(
+            [
+                book(upc="9,78123E+12", recommended_products=""),
+                book(upc="222", partner_sku="S2", recommended_products="9.78123e+12"),
+            ]
+        )
+
+        self.assertEqual([error.line for error in report.errors], [2, 3])
+        self.assertEqual(Product.objects.count(), 1)
+
+    def test_a_short_line_clears_its_missing_cells_like_empty_ones(self):
+        ProductAttributeFactory(
+            product_class=self.book_class, code="pages", type="integer"
+        )
+        product = create_product(upc="111", title="Snow Crash", product_class="Book")
+        product.description = "Old"
+        product.attr.pages = 320
+        product.save()
+        content = "upc;title;attr:pages;description\r\n111;Snow Crash;320\r\n"
+
+        report = self.run_import(content.encode())
+
+        self.assertImported(report, updated=1)
+        product.refresh_from_db()
+        self.assertEqual(product.description, "")
+        self.assertEqual(product.attr.pages, 320)
+
+    def test_alerts_are_sent_even_if_the_index_fails(self):
+        product = create_product(
+            upc="111",
+            product_class="Book",
+            partner_name="Book partner",
+            partner_sku="SKU-111",
+            price=D("17.99"),
+            num_in_stock=0,
+        )
+        ProductAlertFactory(product=product)
+        with mock.patch.object(
+            DeferrableSignalProcessor,
+            "flush",
+            side_effect=RuntimeError("index locked"),
+        ) as flush:
+            with self.captureOnCommitCallbacks(execute=True):
+                report = self.run_import([book()])
+
+        self.assertTrue(report.committed)
+        flush.assert_called_once()
+        self.assertEqual(len(mail.outbox), 1)
+
 
 class ProductImportAlertsTest(ImporterTestCase):
     """The "back in stock" emails only go out once the import is committed."""
@@ -746,6 +843,16 @@ class ProductImportViewTest(ImporterTestCase):
 
         self.assertRedirects(response, self.url, fetch_redirect_response=False)
         self.assertFalse(Product.objects.exists())
+
+    def test_a_failed_confirmation_shows_a_clean_form(self):
+        token = self.upload([book()]).context["token"]
+        create_product(upc="OTHER", partner_name="Book partner", partner_sku="SKU-111")
+
+        response = self.client.post(self.url, {"token": token})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["report"].errors)
+        self.assertFalse(response.context["form"].is_bound)
 
     def test_the_token_of_another_user_is_refused(self):
         token = self.upload([book()]).context["token"]

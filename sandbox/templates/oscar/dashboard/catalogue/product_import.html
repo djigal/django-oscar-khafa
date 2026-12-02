@@ -119,6 +119,9 @@
                     <p class="text-muted small">
                         {% blocktrans %}Missing columns leave the products as they are; an empty cell clears an optional field. Categories that do not exist are created; product classes, partners and options must exist. Only images already on this site's media are attached. The id, dates, rating and allocated stock are not imported.{% endblocktrans %}
                     </p>
+                    <p class="text-muted small">
+                        {% blocktrans %}In Excel, format the upc, parent_upc and recommended_products columns as text before editing: otherwise Excel turns long UPCs into numbers and drops their leading zeros, and the products would be created again.{% endblocktrans %}
+                    </p>
                     <button type="submit" class="btn btn-primary" data-loading-text="{% trans 'Checking...' %}">
                         <i class="fas fa-search"></i> {% trans "Check the file" %}
                     </button>
