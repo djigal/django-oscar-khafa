@@ -7,6 +7,7 @@ from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.core import mail
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.test import TestCase, override_settings
@@ -15,6 +16,7 @@ from django.urls import reverse
 from oscar.core.loading import get_model
 from oscar.test.factories import (
     AttributeOptionFactory,
+    ProductAlertFactory,
     AttributeOptionGroupFactory,
     ProductAttributeFactory,
     ProductClassFactory,
@@ -208,7 +210,7 @@ class ProductCsvImporterTest(ImporterTestCase):
                     structure="child",
                     parent_upc="TS",
                     title="T-shirt M",
-                    product_class="",
+                    product_class="Clothing",  # what the export writes
                     categories="",
                     partner_sku="TS-M",
                 ),
@@ -427,6 +429,182 @@ class ProductCsvImporterTest(ImporterTestCase):
             [category.name for category in product.categories.all()], ["Books"]
         )
 
+    def export_rows(self, *products):
+        staff = User.objects.create_user(
+            "exporter", "e@example.com", "pw", is_staff=True, is_superuser=True
+        )
+        self.client.force_login(staff)
+        response = self.client.post(
+            reverse("dashboard:catalogue-product-list"),
+            {
+                "action": "export_products_csv",
+                "selected_product": [product.pk for product in products],
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        return b"".join(response.streaming_content)
+
+    def test_round_trip_of_a_parent_and_its_variants(self):
+        clothing = ProductClassFactory(name="Clothing")
+        ProductAttributeFactory(product_class=clothing, code="size", type="text")
+        parent = create_product(
+            upc="TS", title="T-shirt", structure="parent", product_class="Clothing"
+        )
+        parent.categories.add(Category.add_root(name="Clothing"))
+        child = create_product(
+            upc="TS-M",
+            title="",
+            parent=parent,
+            price=D("10"),
+            partner_name="Book partner",
+            partner_sku="TS-M",
+            attributes={"size": "M"},
+        )
+
+        report = self.run_import(self.export_rows(parent))
+
+        self.assertImported(report, updated=2)
+        child.refresh_from_db()
+        self.assertIsNone(child.product_class)
+        # still no title of its own: it keeps following its parent's
+        self.assertEqual(child.title, "")
+        self.assertEqual(child.attr.size, "M")
+
+    def test_a_variant_of_a_parent_without_upc_is_found_by_id(self):
+        clothing = ProductClassFactory(name="Clothing")
+        ProductAttributeFactory(product_class=clothing, code="size", type="text")
+        parent = create_product(
+            upc=None, title="T-shirt", structure="parent", product_class="Clothing"
+        )
+        parent.categories.add(Category.add_root(name="Clothing"))
+        create_product(
+            upc="TS-M",
+            title="T-shirt M",
+            parent=parent,
+            price=D("10"),
+            partner_name="Book partner",
+            partner_sku="TS-M",
+            attributes={"size": "M"},
+        )
+        exported = self.export_rows(parent)
+        self.assertIn(f";{parent.pk};".encode(), exported)
+
+        edited = exported.decode("utf-8-sig").replace("T-shirt M", "T-shirt M2")
+        report = self.run_import(edited.encode("utf-8-sig"))
+
+        self.assertImported(report, updated=2)
+        self.assertEqual(Product.objects.get(upc="TS-M").title, "T-shirt M2")
+
+    def test_a_variant_without_parent_is_a_line_error(self):
+        ProductClassFactory(name="Clothing")
+        report = self.run_import(
+            [
+                book(
+                    upc="TS-M",
+                    structure="child",
+                    product_class="",
+                    categories="",
+                    **{"attr:size": "M"},
+                )
+            ]
+        )
+        self.assertEqual([error.line for error in report.errors], [2])
+        self.assertIn("parent", report.errors[0].text)
+
+    def test_a_variant_with_another_class_than_its_parent_is_refused(self):
+        ProductClassFactory(name="Clothing")
+        create_product(
+            upc="TS", title="T-shirt", structure="parent", product_class="Book"
+        )
+        report = self.run_import(
+            [
+                book(
+                    upc="TS-M",
+                    structure="child",
+                    parent_upc="TS",
+                    categories="",
+                    product_class="Clothing",
+                )
+            ]
+        )
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("Clothing", report.errors[0].text)
+
+    def test_an_unknown_encoding_is_a_file_error(self):
+        report = self.run_import(b"upc;title\n111;\x81\x8d\n")
+        self.assertEqual([error.line for error in report.errors], [0])
+
+    def test_stock_columns_without_partner_column_update_the_only_record(self):
+        product = create_product(
+            upc="111", partner_name="Book partner", partner_sku="S", price=D("1")
+        )
+
+        report = self.run_import([{"upc": "111", "price": "2.50", "num_in_stock": "7"}])
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(report.warnings, [])
+        record = product.stockrecords.get()
+        self.assertEqual((record.price, record.num_in_stock), (D("2.50"), 7))
+
+    def test_stock_columns_without_partner_column_need_a_single_record(self):
+        product = create_product(upc="111", partner_name="Book partner", price=D("1"))
+        create_stockrecord(product, price=D("2"), partner_name="Other partner")
+
+        report = self.run_import([{"upc": "111", "price": "3"}])
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("partner", report.errors[0].text)
+        self.assertFalse(StockRecord.objects.filter(price=D("3")).exists())
+
+    def test_a_partial_file_without_stock_columns_leaves_the_stock(self):
+        create_product(upc="111", title="Old", price=D("1"))
+        create_product(upc="P", title="Parent", structure="parent")
+        report = self.run_import(
+            [{"upc": "111", "title": "New"}, {"upc": "P", "title": "Parent"}]
+        )
+        self.assertImported(report, updated=2)
+
+
+class ProductImportAlertsTest(ImporterTestCase):
+    """The "back in stock" emails only go out once the import is committed."""
+
+    def setUp(self):
+        super().setUp()
+        self.product = create_product(
+            upc="111",
+            product_class="Book",
+            partner_name="Book partner",
+            partner_sku="SKU-111",
+            price=D("17.99"),
+            num_in_stock=0,
+        )
+        ProductAlertFactory(product=self.product)
+
+    def test_the_preview_sends_no_email(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            report = self.run_import([book()], dry_run=True)
+        self.assertImported(report, updated=1)
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(self.product.productalert_set.get().status, "Active")
+
+    def test_the_import_sends_them_after_the_commit(self):
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            self.run_import([book()])
+        self.assertEqual(mail.outbox, [])
+
+        for callback in callbacks:
+            callback()
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(self.product.productalert_set.get().status, "Closed")
+
+    def test_other_stock_saves_still_send_them(self):
+        self.product.stockrecords.get()
+        record = self.product.stockrecords.get()
+        record.num_in_stock = 3
+        record.save()
+        self.assertEqual(len(mail.outbox), 1)
+
 
 class ProductImageImportTest(ImporterTestCase):
     def setUp(self):
@@ -437,6 +615,7 @@ class ProductImageImportTest(ImporterTestCase):
         settings_override.enable()
         self.addCleanup(settings_override.disable)
         default_storage.save("images/products/a.jpg", ContentFile(b"jpg"))
+        default_storage.save("categories/banner.jpg", ContentFile(b"jpg"))
 
     def test_attaches_the_images_of_this_site(self):
         report = self.run_import(
@@ -462,13 +641,16 @@ class ProductImageImportTest(ImporterTestCase):
                         images="https://cdn.example/x.jpg"
                         " | /media/images/products/missing.jpg"
                         " | /media/../settings.py"
+                        # another media: deleting the product image would
+                        # delete the category's file
+                        " | /media/categories/banner.jpg"
                     )
                 ]
             )
 
         urlopen.assert_not_called()
         self.assertImported(report, created=1)
-        self.assertEqual(len(report.warnings), 3)
+        self.assertEqual(len(report.warnings), 4)
         self.assertFalse(ProductImage.objects.exists())
 
     def test_an_image_of_another_product_is_not_shared(self):
@@ -552,6 +734,18 @@ class ProductImportViewTest(ImporterTestCase):
         self.assertRedirects(response, self.url, fetch_redirect_response=False)
         response = self.client.post(self.url, {"token": "../../x"})
         self.assertRedirects(response, self.url, fetch_redirect_response=False)
+
+    def test_a_token_taken_by_another_request_is_not_imported_twice(self):
+        token = self.upload([book(upc="")]).context["token"]
+
+        # the other confirmation deleted the token between our get and delete
+        with mock.patch(
+            "apps.dashboard.catalogue.views.cache.delete", return_value=False
+        ):
+            response = self.client.post(self.url, {"token": token})
+
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        self.assertFalse(Product.objects.exists())
 
     def test_the_token_of_another_user_is_refused(self):
         token = self.upload([book()]).context["token"]

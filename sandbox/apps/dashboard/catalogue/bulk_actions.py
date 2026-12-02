@@ -68,6 +68,7 @@ class ExportProductsCsvAction(BulkAction):
         "code",
         "structure",
         "parent_upc",
+        "parent_id",
         "title",
         "slug",
         "product_class",
@@ -164,6 +165,10 @@ class ExportProductsCsvAction(BulkAction):
             "code": product.code or "",
             "structure": product.structure,
             "parent_upc": (product.parent.upc or "") if product.parent else "",
+            # the import finds a parent without UPC by its id
+            "parent_id": (
+                product.parent_id if product.parent and not product.parent.upc else ""
+            ),
             "title": product.get_title(),
             "slug": product.slug,
             "product_class": product_class.name if product_class else "",

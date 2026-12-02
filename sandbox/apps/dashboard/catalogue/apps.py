@@ -25,6 +25,8 @@ class CatalogueDashboardConfig(apps.CatalogueDashboardConfig):
 
     def ready(self):
         super().ready()
+        # "back in stock" emails put off during an import (alerts.py)
+        get_class("dashboard.catalogue.alerts", "install")()
         self.product_import_view = get_class(
             "dashboard.catalogue.views", "ProductImportView"
         )

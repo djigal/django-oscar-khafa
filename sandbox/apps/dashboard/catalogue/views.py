@@ -57,23 +57,26 @@ class ProductImportView(FormView):
         )
 
     def confirm(self, token):
-        pending = cache.get(self.cache_key(token)) if TOKEN_RE.match(token) else None
-        if pending is None:
+        key = self.cache_key(token)
+        pending = cache.get(key) if TOKEN_RE.match(token) else None
+        if pending is not None and pending["user"] != self.request.user.pk:
+            raise Http404
+        # the token is taken before the import: of two confirmations at once
+        # (double click, two tabs), only the one whose delete succeeds runs
+        if pending is None or not cache.delete(key):
             messages.error(
                 self.request,
                 _("This import has expired: send the file again."),
             )
             return redirect("dashboard:catalogue-product-import")
-        if pending["user"] != self.request.user.pk:
-            raise Http404
 
         report = ProductCsvImporter().run(pending["content"], dry_run=False)
         if not report.committed:
-            # the database changed since the preview
+            # the database changed since the preview: the file has to be sent
+            # again, after the corrections
             return self.render_to_response(
                 self.get_context_data(report=report, filename=pending["name"])
             )
-        cache.delete(self.cache_key(token))
         messages.success(
             self.request,
             _("Import done: %(created)d created, %(updated)d updated.")

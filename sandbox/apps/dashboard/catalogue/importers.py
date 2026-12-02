@@ -14,6 +14,7 @@ included. The search index is updated after the commit only
 import csv
 import datetime
 import io
+from functools import partial
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from urllib.parse import unquote, urlsplit
@@ -26,11 +27,15 @@ from django.db import DatabaseError, transaction
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
-from oscar.apps.catalogue.categories import create_from_breadcrumbs
-from oscar.core.loading import get_classes, get_model
+from oscar.core.loading import get_class, get_classes, get_model
 from oscar.core.utils import slugify
 
 from apps.search_signals import defer_indexing
+
+create_from_breadcrumbs = get_class("catalogue.categories", "create_from_breadcrumbs")
+defer_alerts, send_alerts = get_classes(
+    "dashboard.catalogue.alerts", ("defer_alerts", "send_alerts")
+)
 
 # the format of the export, read back
 ExportProductsCsvAction, ATTRIBUTE_PREFIX, FORMULA_PREFIXES, EXPORT_SEPARATOR = (
@@ -77,6 +82,7 @@ PRODUCT_COLUMNS = (
     "code",
     "structure",
     "parent_upc",
+    "parent_id",
     "title",
     "slug",
     "product_class",
@@ -175,6 +181,7 @@ def split_multi(value):
 
 
 def decode(content):
+    """Raises UnicodeDecodeError when the file is in neither encoding."""
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -191,7 +198,7 @@ class ProductCsvImporter:
         self._product_classes = {}
         self._options = {}
         self.header = []
-        self.by_upc = {}  # UPC -> ProductRows of the file
+        self.by_key = {}  # ("upc", UPC) or ("id", id) -> ProductRows of the file
 
     # ------------------------------------------------------------------ run
 
@@ -202,16 +209,28 @@ class ProductCsvImporter:
         if not self.report.is_valid:
             return self.report
 
-        processor = apps.get_app_config("haystack").signal_processor
-        with defer_indexing() as changes:
+        with defer_indexing() as changes, defer_alerts() as alerted:
             with transaction.atomic():
                 self.import_groups(groups)
                 if dry_run or not self.report.is_valid:
                     transaction.set_rollback(True)
-                elif hasattr(processor, "flush"):
-                    transaction.on_commit(lambda: processor.flush(changes))
+                else:
+                    # robust: the import is committed even if the index or the
+                    # mail server fails
+                    transaction.on_commit(
+                        partial(self.after_commit, changes, alerted), robust=True
+                    )
         self.report.committed = not dry_run and self.report.is_valid
         return self.report
+
+    @staticmethod
+    def after_commit(changes, alerted):
+        """Index the imported products, then send the "back in stock" alerts
+        of the products whose stock was saved."""
+        processor = apps.get_app_config("haystack").signal_processor
+        if hasattr(processor, "flush"):
+            processor.flush(changes)
+        send_alerts(alerted)
 
     # ----------------------------------------------------------------- read
 
@@ -220,7 +239,13 @@ class ProductCsvImporter:
         if len(content) > MAX_BYTES:
             report.error(0, "", _("The file is larger than 5 MB."))
             return []
-        text = decode(content)
+        try:
+            text = decode(content)
+        except UnicodeDecodeError:
+            report.error(
+                0, "", _("Unrecognised encoding: send a UTF-8 or Windows-1252 CSV.")
+            )
+            return []
         header_line = text.split("\n", 1)[0]
         delimiter = ";" if header_line.count(";") >= header_line.count(",") else ","
         reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
@@ -293,9 +318,7 @@ class ProductCsvImporter:
     # --------------------------------------------------------------- import
 
     def import_groups(self, groups):
-        self.by_upc = {
-            group.first["upc"]: group for group in groups if group.first.get("upc")
-        }
+        self.by_key = {group.key: group for group in groups}
         # parents (and standalone) before their children, wherever they are
         # in the file; recommendations once every product exists
         ordered = sorted(groups, key=self.is_child)
@@ -305,11 +328,15 @@ class ProductCsvImporter:
             if not group.failed and "recommended_products" in group.first:
                 self.in_savepoint(group, self.set_recommended_products)
 
+    @staticmethod
+    def has_parent(row):
+        return bool(row.get("parent_upc") or row.get("parent_id"))
+
     def is_child(self, group):
         structure = group.first.get("structure")
         if structure:
             return structure == Product.CHILD
-        return bool(group.first.get("parent_upc"))
+        return self.has_parent(group.first)
 
     def in_savepoint(self, group, step):
         try:
@@ -406,7 +433,7 @@ class ProductCsvImporter:
                     % row["structure"]
                 )
             product.structure = row["structure"]
-        elif created and row.get("parent_upc"):
+        elif created and self.has_parent(row):
             product.structure = Product.CHILD
 
         if "upc" in row:
@@ -424,10 +451,27 @@ class ProductCsvImporter:
         if row.get("priority"):
             product.priority = self.integer(row["priority"], "priority")
 
-        if "product_class" in row:
+        if "parent_upc" in row or "parent_id" in row:
+            product.parent = self.parent(row)
+        if product.is_child:
+            self.set_child_fields(product, row)
+        elif "product_class" in row:
             product.product_class = self.product_class(row["product_class"])
-        if "parent_upc" in row:
-            product.parent = self.parent(row["parent_upc"])
+
+    def set_child_fields(self, product, row):
+        """A child takes its class from its parent, and its title when it has
+        none: the export writes both (get_product_class(), get_title())."""
+        parent = product.parent
+        if parent is None:
+            raise RowError(_("A child product needs a parent."))
+        product.product_class = None
+        name = row.get("product_class", "")
+        if name and name != getattr(parent.product_class, "name", ""):
+            raise RowError(
+                _('A child product takes the class of its parent, not "%s".') % name
+            )
+        if row.get("title") == parent.title:
+            product.title = ""  # keeps following the parent's title
 
     def product_class(self, name):
         if not name:
@@ -438,17 +482,29 @@ class ProductCsvImporter:
             raise RowError(_('Unknown product class "%s".') % name)
         return self._product_classes[name]
 
-    def parent(self, upc):
-        if not upc:
+    def parent(self, row):
+        """The parent by its UPC, or by its id when it has none (like the
+        products themselves), in the file first."""
+        if row.get("parent_upc"):
+            key = ("upc", row["parent_upc"])
+        elif row.get("parent_id"):
+            key = ("id", row["parent_id"])
+        else:
             return None
-        group = self.by_upc.get(upc)
+        reference = key[1]
+        group = self.by_key.get(key)
         if group is not None:
             if group.failed or group.product is None:
-                raise RowError(_("The parent %s has an error.") % upc)
+                raise RowError(_("The parent %s has an error.") % reference)
             return group.product
-        parent = Product.objects.filter(upc=upc).first()
+        if key[0] == "upc":
+            parent = Product.objects.filter(upc=reference).first()
+        elif reference.isdigit():
+            parent = Product.objects.filter(pk=int(reference), upc__isnull=True).first()
+        else:
+            parent = None
         if parent is None:
-            raise RowError(_('Unknown parent "%s".') % upc)
+            raise RowError(_('Unknown parent "%s".') % reference)
         return parent
 
     def set_attributes(self, product, group):
@@ -567,6 +623,9 @@ class ProductCsvImporter:
         product.product_options.set(options)
 
     def set_stockrecords(self, product, group):
+        if "partner" not in self.header:
+            self.set_only_stockrecord(product, group)
+            return
         for line, row in group.rows:
             name = row.get("partner", "")
             if not name:
@@ -580,6 +639,23 @@ class ProductCsvImporter:
             if product.is_parent:
                 raise RowError(_("A parent product can't have stockrecords."))
             self.set_stockrecord(product, self.partner(name), row)
+
+    def set_only_stockrecord(self, product, group):
+        """A file without a "partner" column (``upc;price;num_in_stock``)
+        updates the only stock record of each product."""
+        if product.is_parent or not any(
+            column in self.header for column in STOCK_COLUMNS
+        ):
+            return
+        records = list(product.stockrecords.select_related("partner")[:2])
+        if len(records) != 1:
+            raise RowError(
+                _(
+                    'Add a "partner" column: the stock columns can only go '
+                    "without it to a product with exactly one stock record."
+                )
+            )
+        self.set_stockrecord(product, records[0].partner, group.first)
 
     def partner(self, name):
         if name not in self._partners:
@@ -618,7 +694,7 @@ class ProductCsvImporter:
                 self.report.warning(
                     group.line,
                     group.label,
-                    _("Image not on this site's media, ignored: %s") % url,
+                    _("Not one of this site's product images, ignored: %s") % url,
                 )
                 continue
             if name in current:
@@ -640,14 +716,20 @@ class ProductCsvImporter:
 
     @staticmethod
     def media_name(url):
-        """The storage name of a URL of this site's media (``MEDIA_URL``)
-        whose file exists, None otherwise. Nothing is ever downloaded."""
+        """The storage name of a product image of this site (under
+        ``MEDIA_URL`` and the fixed start of ``OSCAR_IMAGE_FOLDER``) whose file
+        exists, None otherwise. Nothing is ever downloaded. Other media
+        (category images, attribute files) are refused: deleting the product
+        image would delete their file."""
         path = unquote(urlsplit(url).path)
         media_path = urlsplit(settings.MEDIA_URL).path
+        folder = settings.OSCAR_IMAGE_FOLDER.split("%", 1)[0]
         if not path.startswith(media_path):
             return None
         name = path[len(media_path) :]
-        if not name or ".." in name.split("/"):
+        if not name.startswith(folder) or ".." in name.split("/"):
+            return None
+        if name.endswith("/"):
             return None
         try:
             return name if default_storage.exists(name) else None
@@ -668,7 +750,7 @@ class ProductCsvImporter:
             )
 
     def recommended(self, reference):
-        group = self.by_upc.get(reference)
+        group = self.by_key.get(("upc", reference))
         if group is not None:
             if group.failed or group.product is None:
                 raise RowError(

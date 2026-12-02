@@ -159,8 +159,8 @@ msgstr "Un produit parent ne peut pas avoir de stock."
 msgid "Unknown partner \"%s\"."
 msgstr "Partenaire « %s » inconnu."
 
-msgid "Image not on this site's media, ignored: %s"
-msgstr "Image hors des médias du site, ignorée : %s"
+msgid "Not one of this site's product images, ignored: %s"
+msgstr "Pas une image produit de ce site, ignorée : %s"
 
 msgid "Image already used by another product, ignored: %s"
 msgstr "Image déjà utilisée par un autre produit, ignorée : %s"
@@ -179,3 +179,16 @@ msgstr "« %s » doit être un nombre entier."
 
 msgid "\"%s\" must be a date and time (YYYY-MM-DD HH:MM)."
 msgstr "« %s » doit être une date et une heure (AAAA-MM-JJ HH:MM)."
+
+msgid "Unrecognised encoding: send a UTF-8 or Windows-1252 CSV."
+msgstr "Encodage non reconnu : envoyez un CSV en UTF-8 ou en Windows-1252."
+
+msgid "A child product takes the class of its parent, not \"%s\"."
+msgstr "Une variante prend la classe de son parent, pas « %s »."
+
+msgid ""
+"Add a \"partner\" column: the stock columns can only go without it to a "
+"product with exactly one stock record."
+msgstr ""
+"Ajoutez une colonne « partner » : sans elle, les colonnes de stock ne "
+"s'appliquent qu'à un produit qui a un seul stock."
