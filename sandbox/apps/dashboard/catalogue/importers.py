@@ -209,7 +209,9 @@ class ProductCsvImporter:
         # reaching it
         self.by_pk = {}
         self.without_upc = set()  # pks of the products that had no UPC
-        self.previous_titles = {}  # id(product) -> its title before the import
+        # pk -> title before the import, of the products found in the
+        # database (by pk: a variant's parent may be another instance)
+        self.previous_titles = {}
 
     # ------------------------------------------------------------------ run
 
@@ -449,15 +451,15 @@ class ProductCsvImporter:
                 self.without_upc.add(product.pk)
         group.product, group.created = product, created
         # what the export wrote on the lines of its variants (set_child_fields)
-        self.previous_titles[id(product)] = product.title
+        if not created:
+            self.previous_titles[product.pk] = product.title
 
         self.set_product_fields(product, row, created)
         self.set_attributes(product, group)
         if not product.slug:
             # what Product.save() would do, before the validation that needs it
             product.slug = slugify(product.get_title())
-        product.full_clean(exclude=[] if product.slug else ["slug"])
-        product.save()
+        self.save_product(product, created)
 
         self.set_categories(product, row)
         self.set_product_options(product, row)
@@ -472,6 +474,24 @@ class ProductCsvImporter:
                 created=created,
             )
         )
+
+    @staticmethod
+    def save_product(product, created):
+        if not (created and product.is_child):
+            product.full_clean()
+            product.save()
+            return
+        # an unsaved variant does not see its parent's attribute values
+        # (Product.get_attribute_values): what full_clean() does, then its
+        # attributes checked once it is saved, with the inherited ones; an
+        # error rolls the line's savepoint back
+        product.clean_fields()
+        getattr(product, f"_clean_{product.structure}")()
+        product.validate_unique()
+        product.validate_constraints()
+        product.save()
+        product.attr.invalidate()
+        product.attr.validate_attributes()
 
     def find_product(self, group):
         kind, value = group.key
@@ -580,7 +600,7 @@ class ProductCsvImporter:
             )
         # the export writes the parent's title on a variant without its own:
         # the one before the import, if the file also renames the parent
-        inherited = {parent.title, self.previous_titles.get(id(parent), parent.title)}
+        inherited = {parent.title, self.previous_titles.get(parent.pk, parent.title)}
         if row.get("title") in inherited:
             product.title = ""  # keeps following the parent's title
 
@@ -645,7 +665,22 @@ class ProductCsvImporter:
                         % code,
                     )
                 continue
+            if (
+                not value
+                and product.is_child
+                and not self.own_value(product, attribute)
+            ):
+                # the export only writes a variant's own values: an empty cell
+                # keeps the one it inherits from its parent
+                continue
             product.attr.set(code, self.attribute_value(attribute, value))
+
+    @staticmethod
+    def own_value(product, attribute):
+        return (
+            bool(product.pk)
+            and product.attribute_values.filter(attribute=attribute).exists()
+        )
 
     def attribute_value(self, attribute, value):
         if value == "":

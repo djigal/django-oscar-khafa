@@ -719,6 +719,110 @@ class ProductCsvImporterTest(ImporterTestCase):
         self.assertEqual(child.title, "")
         self.assertEqual(child.get_title(), "T-shirt bio")
 
+    def test_renaming_a_parent_in_a_partial_file_keeps_its_variants_following_it(
+        self,
+    ):
+        ProductClassFactory(name="Clothing")
+        parent = create_product(
+            upc="TS", title="T-shirt", structure="parent", product_class="Clothing"
+        )
+        child = create_product(upc="TS-M", title="", parent=parent)
+
+        report = self.run_import(
+            [
+                {"upc": "TS", "title": "T-shirt bio"},
+                {"upc": "TS-M", "title": "T-shirt"},
+            ]
+        )
+
+        self.assertImported(report, updated=2)
+        child.refresh_from_db()
+        self.assertEqual(child.title, "")
+        self.assertEqual(child.get_title(), "T-shirt bio")
+
+    def test_a_required_attribute_inherited_from_the_parent_survives(self):
+        clothing = ProductClassFactory(name="Clothing")
+        # create_product looks the attributes up by name=code
+        ProductAttributeFactory(
+            product_class=clothing,
+            name="brand",
+            code="brand",
+            type="text",
+            required=True,
+        )
+        ProductAttributeFactory(
+            product_class=clothing, name="size", code="size", type="text"
+        )
+        parent = create_product(
+            upc="TS",
+            title="T-shirt",
+            structure="parent",
+            product_class="Clothing",
+            attributes={"brand": "Khafa"},
+        )
+        parent.categories.add(Category.add_root(name="Clothing"))
+        child = create_product(
+            upc="TS-M",
+            title="T-shirt M",
+            parent=parent,
+            price=D("10"),
+            partner_name="Book partner",
+            partner_sku="TS-M",
+            attributes={"size": "M"},
+        )
+        exported = self.export_rows(parent)
+
+        def new_variant(rows):
+            row = dict(rows[-1], upc="TS-L", title="T-shirt L", partner_sku="TS-L")
+            row["attr:size"] = "L"
+            return rows + [row]
+
+        rows = list(
+            csv.DictReader(io.StringIO(exported.decode("utf-8-sig")), delimiter=";")
+        )
+        self.assertEqual(rows[-1]["attr:brand"], "")
+
+        report = self.run_import(make_csv(new_variant(rows)))
+
+        self.assertImported(report, created=1, updated=2)
+        self.assertFalse(
+            child.attribute_values.filter(attribute__code="brand").exists()
+        )
+        new = Product.objects.get(upc="TS-L")
+        self.assertFalse(new.attribute_values.filter(attribute__code="brand").exists())
+        self.assertEqual(new.attr.brand, "Khafa")
+
+    def test_a_new_variant_without_a_required_value_is_refused(self):
+        clothing = ProductClassFactory(name="Clothing")
+        ProductAttributeFactory(
+            product_class=clothing, code="brand", type="text", required=True
+        )
+        create_product(
+            upc="TS", title="T-shirt", structure="parent", product_class="Clothing"
+        )
+
+        report = self.run_import(
+            [{"upc": "TS-L", "parent_upc": "TS", "title": "L", "attr:brand": ""}]
+        )
+
+        self.assertEqual([error.line for error in report.errors], [2])
+        self.assertFalse(Product.objects.filter(upc="TS-L").exists())
+
+    def test_an_empty_cell_still_clears_a_variants_own_value(self):
+        clothing = ProductClassFactory(name="Clothing")
+        ProductAttributeFactory(product_class=clothing, code="size", type="text")
+        parent = create_product(
+            upc="TS", title="T-shirt", structure="parent", product_class="Clothing"
+        )
+        child = create_product(
+            upc="TS-M", title="T-shirt M", parent=parent, attributes={"size": "M"}
+        )
+
+        report = self.run_import([{"upc": "TS-M", "attr:size": ""}])
+
+        self.assertImported(report, updated=1)
+        self.assertFalse(child.attribute_values.exists())
+
     def test_upcs_turned_into_numbers_by_excel_are_refused(self):
         create_product(upc="9781234567890", title="Snow Crash")
 
