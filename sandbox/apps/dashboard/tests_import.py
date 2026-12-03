@@ -1120,6 +1120,95 @@ class ProductCsvImporterTest(ImporterTestCase):
         self.assertIn("partner_sku", report.errors[0].text)
         self.assertFalse(product.stockrecords.filter(price=D("15")).exists())
 
+    def test_a_stock_only_file_ignores_the_product_validation(self):
+        product = create_product(
+            upc="111",
+            product_class="Book",
+            partner_name="Book partner",
+            partner_sku="S",
+            price=D("1"),
+        )
+        # a required attribute added after the product was created
+        ProductAttributeFactory(
+            product_class=self.book_class, code="author", type="text", required=True
+        )
+
+        report = self.run_import([{"upc": "111", "price": "9", "num_in_stock": "4"}])
+
+        self.assertImported(report, updated=1)
+        record = product.stockrecords.get()
+        self.assertEqual((record.price, record.num_in_stock), (D("9.00"), 4))
+
+    def test_a_file_editing_the_product_still_validates_it(self):
+        create_product(upc="111", product_class="Book")
+        ProductAttributeFactory(
+            product_class=self.book_class, code="author", type="text", required=True
+        )
+
+        report = self.run_import([{"upc": "111", "title": "New"}])
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("author", report.errors[0].text)
+
+    def test_a_new_stock_record_needs_a_sku(self):
+        for row in (
+            {
+                "upc": "U1",
+                "title": "T",
+                "product_class": "Book",
+                "partner": "Book partner",
+                "price": "5",
+            },
+            book(partner_sku=""),
+        ):
+            with self.subTest(columns=list(row)):
+                report = self.run_import([row])
+
+                self.assertEqual(len(report.errors), 1)
+                self.assertIn("SKU", report.errors[0].text)
+                self.assertFalse(Product.objects.exists())
+
+    def test_a_standalone_product_becomes_a_variant_when_the_file_clears_its_links(
+        self,
+    ):
+        parent = create_product(
+            upc="P", title="Parent", structure="parent", product_class="Book"
+        )
+        product = create_product(upc="C", title="C", product_class="Book")
+        product.categories.add(Category.add_root(name="Cat"))
+        product.product_options.add(Option.objects.create(name="Gift"))
+
+        report = self.run_import(
+            [
+                {
+                    "upc": "C",
+                    "structure": "child",
+                    "parent_upc": "P",
+                    "title": "Variant",
+                    "product_class": "Book",
+                    "categories": "",
+                    "product_options": "",
+                }
+            ]
+        )
+
+        self.assertImported(report, updated=1)
+        product.refresh_from_db()
+        self.assertEqual(product.parent, parent)
+        self.assertFalse(product.categories.exists())
+        self.assertFalse(product.product_options.exists())
+
+    def test_a_utf8_file_without_bom_with_a_bad_byte_is_refused(self):
+        content = "upc;title;product_class\r\nZ;Café;Book\r\n".encode() + (
+            b"Y;bad\x92;Book\r\n"
+        )
+
+        report = self.run_import(content)
+
+        self.assertEqual([error.line for error in report.errors], [0])
+        self.assertIn("UTF-8", report.errors[0].text)
+        self.assertFalse(Product.objects.exists())
+
     def test_alerts_are_sent_even_if_the_index_fails(self):
         product = create_product(
             upc="111",
@@ -1324,6 +1413,14 @@ class ProductImportViewTest(ImporterTestCase):
 
         self.assertRedirects(response, self.url, fetch_redirect_response=False)
         self.assertFalse(Product.objects.exists())
+
+    def test_a_file_the_cache_refuses_gets_no_token(self):
+        with mock.patch("apps.dashboard.catalogue.views.cache.get", return_value=None):
+            response = self.upload([book()])
+
+        self.assertIsNone(response.context["token"])
+        self.assertEqual(len(response.context["report"].errors), 1)
+        self.assertNotContains(response, 'name="token"')
 
     def test_a_failed_confirmation_shows_a_clean_form(self):
         token = self.upload([book()]).context["token"]

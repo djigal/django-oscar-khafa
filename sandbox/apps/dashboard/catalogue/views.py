@@ -45,11 +45,25 @@ class ProductImportView(FormView):
         token = None
         if report.is_valid:
             token = uuid.uuid4().hex
+            key = self.cache_key(token)
             cache.set(
-                self.cache_key(token),
+                key,
                 {"user": self.request.user.pk, "name": upload.name, "content": content},
                 self.cache_timeout,
             )
+            # cache.set() does not say when it refuses a value (memcached's
+            # 1 MB limit, a full disk): no token, rather than one that expires
+            # at once
+            if cache.get(key) is None:
+                token = None
+                report.error(
+                    0,
+                    "",
+                    _(
+                        "The file could not be kept until the confirmation: "
+                        "try again, or send a smaller file."
+                    ),
+                )
         return self.render_to_response(
             self.get_context_data(
                 form=form, report=report, token=token, filename=upload.name

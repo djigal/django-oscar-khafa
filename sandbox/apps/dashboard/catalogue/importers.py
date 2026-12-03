@@ -27,7 +27,7 @@ from django.core.exceptions import SuspiciousFileOperation, ValidationError
 from django.core.files.storage import default_storage
 from django.db import DatabaseError, transaction
 from django.utils import timezone
-from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy as _
 
 from oscar.core.loading import get_class, get_classes, get_model
 from oscar.core.utils import slugify
@@ -102,7 +102,17 @@ PRODUCT_COLUMNS = (
     "meta_description",
     "description",
 )
+# "é" in UTF-8 ("\xc3\xa9"): a file holding such sequences is UTF-8 with a bad
+# byte, not Windows-1252 (where they would read "Ã©")
+UTF8_SEQUENCE_RE = re.compile(rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}")
 ID_RE = re.compile(r"^[0-9]+$")
+# columns that write on the product row itself (set_product_fields)
+PRODUCT_FIELD_COLUMNS = set(PRODUCT_COLUMNS) - {
+    "categories",
+    "images",
+    "product_options",
+    "recommended_products",
+}
 TRUE_VALUES = {"1", "true", "vrai", "oui", "yes", "y", "o"}
 FALSE_VALUES = {"0", "false", "faux", "non", "no", "n"}
 
@@ -206,7 +216,7 @@ def decode(content):
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
-        if content.startswith(codecs.BOM_UTF8):
+        if content.startswith(codecs.BOM_UTF8) or UTF8_SEQUENCE_RE.search(content):
             raise
         # Excel saves "CSV (point-virgule)" in Windows-1252
         return content.decode("cp1252")
@@ -230,6 +240,7 @@ class ProductCsvImporter:
         # pk -> title before the import, of the products found in the
         # database (by pk: a variant's parent may be another instance)
         self.previous_titles = {}
+        self.edits_products = True  # set by read()
 
     # ------------------------------------------------------------------ run
 
@@ -267,7 +278,7 @@ class ProductCsvImporter:
         try:
             text = decode(content)
         except UnicodeDecodeError as error:
-            if content.startswith(codecs.BOM_UTF8):
+            if content.startswith(codecs.BOM_UTF8) or UTF8_SEQUENCE_RE.search(content):
                 report.error(
                     0,
                     "",
@@ -310,6 +321,10 @@ class ProductCsvImporter:
             ):
                 report.warning(1, name, _("Unknown column, ignored."))
         self.header = header
+        self.edits_products = any(
+            name in PRODUCT_FIELD_COLUMNS or name.startswith(ATTRIBUTE_PREFIX)
+            for name in header
+        )
 
         groups = {}
         try:
@@ -488,12 +503,21 @@ class ProductCsvImporter:
         if not created:
             self.previous_titles[product.pk] = product.title
 
+        upc_before = product.upc or None
         self.set_product_fields(product, row, created)
         self.set_attributes(product, group)
         if not product.slug:
             # what Product.save() would do, before the validation that needs it
             product.slug = slugify(product.get_title())
-        self.save_product(product, created)
+        if product.pk and product.is_child:
+            self.clear_child_links(product, row)
+        if created or self.edits_products or (product.upc or None) != upc_before:
+            self.save_product(product, created)
+        else:
+            # a file that only gives stock (upc;price;num_in_stock) changes
+            # nothing on the product: it is not refused for data it does not
+            # touch (a required attribute added since); saved for the index
+            product.save()
 
         self.set_categories(product, row)
         self.set_product_options(product, row)
@@ -508,6 +532,17 @@ class ProductCsvImporter:
                 created=created,
             )
         )
+
+    @staticmethod
+    def clear_child_links(product, row):
+        """A product becoming a variant can't keep categories or options
+        (Product._clean_child): those that the file empties go before the
+        validation, which set_categories() and set_product_options() would
+        only do after it."""
+        if "categories" in row and not split_multi(row["categories"]):
+            ProductCategory.objects.filter(product=product).delete()
+        if "product_options" in row and not split_multi(row["product_options"]):
+            product.product_options.clear()
 
     @staticmethod
     def save_product(product, created):
@@ -942,6 +977,17 @@ class ProductCsvImporter:
 
     def set_stockrecord(self, product, partner, row, record):
         if record is None:
+            if not row.get("partner_sku"):
+                raise RowError(
+                    _(
+                        'A new stock record of partner "%s" needs a SKU: add '
+                        'a "partner_sku" column.'
+                    )
+                    % partner.name
+                    if "partner_sku" not in self.header
+                    else _('A new stock record of partner "%s" needs a SKU.')
+                    % partner.name
+                )
             record = StockRecord(product=product, partner=partner)
         if "partner_sku" in row:
             record.partner_sku = row["partner_sku"]
