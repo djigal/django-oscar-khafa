@@ -11,6 +11,7 @@ included. The search index is updated after the commit only
 (apps/search_signals.py).
 """
 
+import codecs
 import csv
 import datetime
 import io
@@ -182,7 +183,16 @@ def unneutralise(value):
 
 
 def split_multi(value):
-    return [part.strip() for part in value.split(MULTI_SEPARATOR) if part.strip()]
+    """On " | ", as the export writes it, so that a name holding a bare "|"
+    survives; on "|" in a cell typed by hand without spaces."""
+    separator = EXPORT_SEPARATOR if EXPORT_SEPARATOR in value else MULTI_SEPARATOR
+    return [part.strip() for part in value.split(separator) if part.strip()]
+
+
+def breadcrumb_separator(path):
+    """ " > " as the export writes it, so that a name holding a bare ">"
+    survives; ">" in a path typed by hand without spaces."""
+    return " > " if " > " in path else ">"
 
 
 def is_id(value):
@@ -190,10 +200,14 @@ def is_id(value):
 
 
 def decode(content):
-    """Raises UnicodeDecodeError when the file is in neither encoding."""
+    """Raises UnicodeDecodeError when the file is in neither encoding, or
+    starts with the UTF-8 BOM (the export) but is not UTF-8: read as
+    Windows-1252, every accent would be saved garbled ("é" -> "Ã©")."""
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
+        if content.startswith(codecs.BOM_UTF8):
+            raise
         # Excel saves "CSV (point-virgule)" in Windows-1252
         return content.decode("cp1252")
 
@@ -252,10 +266,23 @@ class ProductCsvImporter:
             return []
         try:
             text = decode(content)
-        except UnicodeDecodeError:
-            report.error(
-                0, "", _("Unrecognised encoding: send a UTF-8 or Windows-1252 CSV.")
-            )
+        except UnicodeDecodeError as error:
+            if content.startswith(codecs.BOM_UTF8):
+                report.error(
+                    0,
+                    "",
+                    _(
+                        "The file is in UTF-8, except byte %d: save it again "
+                        "in UTF-8."
+                    )
+                    % (error.start + 1),
+                )
+            else:
+                report.error(
+                    0,
+                    "",
+                    _("Unrecognised encoding: send a UTF-8 or Windows-1252 CSV."),
+                )
             return []
         header_line = text.split("\n", 1)[0]
         delimiter = ";" if header_line.count(";") >= header_line.count(",") else ","
@@ -506,6 +533,8 @@ class ProductCsvImporter:
             product = Product.objects.filter(upc=value).first()
             if product is None:
                 product = self.find_without_upc(group)
+            if product is None:
+                self.warn_other_upc(group)
         elif kind == "id":
             product = self.find_by_id(value)
         else:
@@ -531,6 +560,26 @@ class ProductCsvImporter:
                 % {"id": value, "title": product.get_title()},
             )
         return product
+
+    def warn_other_upc(self, group):
+        """A new product, although the id of the line is an existing one with
+        another UPC: a UPC edited by hand, or whose leading zero Excel
+        dropped, creates a copy. Shown in the preview, not refused: a line
+        copied to make a new product looks the same."""
+        value = group.first.get("id", "")
+        if not is_id(value):
+            return
+        other = Product.objects.filter(pk=int(value)).exclude(upc=None).first()
+        if other is not None and other.upc:
+            self.report.warning(
+                group.line,
+                group.label,
+                _(
+                    'New product, although id %(id)s is "%(title)s" with the '
+                    "UPC %(upc)s: check the UPC if it is that product."
+                )
+                % {"id": value, "title": other.get_title(), "upc": other.upc},
+            )
 
     def find_by_id(self, value):
         if not is_id(value):
@@ -744,10 +793,11 @@ class ProductCsvImporter:
             return
         categories = []
         for name in names:
-            if not all(part.strip() for part in name.split(">")):
+            separator = breadcrumb_separator(name)
+            if not all(part.strip() for part in name.split(separator)):
                 raise RowError(_('Empty category name in "%s".') % name)
             try:
-                categories.append(create_from_breadcrumbs(name))
+                categories.append(create_from_breadcrumbs(name, separator))
             except ValueError as error:
                 raise RowError(error) from error
         ProductCategory.objects.filter(product=product).exclude(
@@ -822,10 +872,22 @@ class ProductCsvImporter:
         line matches, when there is exactly one (its SKU changed)."""
         existing = list(product.stockrecords.all()) if product.pk else []
         if not by_sku:
-            first = {}
+            by_partner = {}
             for record in existing:
-                first.setdefault(record.partner_id, record)
-            return [first.get(partner.pk) for _line, _row, partner in lines]
+                by_partner.setdefault(record.partner_id, []).append(record)
+            records = []
+            for _line, _row, partner in lines:
+                candidates = by_partner.get(partner.pk, [])
+                if len(candidates) > 1:
+                    raise RowError(
+                        _(
+                            "The product has several stock records of partner "
+                            '"%s": add a "partner_sku" column to choose one.'
+                        )
+                        % partner.name
+                    )
+                records.append(candidates[0] if candidates else None)
+            return records
         records = [
             next(
                 (

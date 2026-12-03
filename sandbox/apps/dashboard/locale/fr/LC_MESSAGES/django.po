@@ -241,3 +241,20 @@ msgstr ""
 
 msgid "This product has variants: it must stay a parent."
 msgstr "Ce produit a des variantes : il doit rester un parent."
+
+msgid "The file is in UTF-8, except byte %d: save it again in UTF-8."
+msgstr "Le fichier est en UTF-8, sauf l'octet %d : enregistrez-le à nouveau en UTF-8."
+
+msgid ""
+"New product, although id %(id)s is \"%(title)s\" with the UPC %(upc)s: check "
+"the UPC if it is that product."
+msgstr ""
+"Nouveau produit, alors que l'id %(id)s est « %(title)s », d'UPC %(upc)s : "
+"vérifiez l'UPC s'il s'agit de ce produit."
+
+msgid ""
+"The product has several stock records of partner \"%s\": add a "
+"\"partner_sku\" column to choose one."
+msgstr ""
+"Le produit a plusieurs stocks chez le partenaire « %s » : ajoutez une colonne "
+"« partner_sku » pour choisir."

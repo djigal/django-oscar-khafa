@@ -1056,6 +1056,70 @@ class ProductCsvImporterTest(ImporterTestCase):
         self.assertEqual(len(report.errors), 1)
         self.assertIn("Same product as line 2", report.errors[0].text)
 
+    def test_a_new_upc_on_the_id_of_another_product_gives_a_warning(self):
+        product = create_product(upc="0123456789012", title="Snow Crash")
+
+        report = self.run_import([book(id=str(product.pk), upc="123456789012")])
+
+        self.assertImported(report, created=1)
+        self.assertEqual(len(report.warnings), 1)
+        self.assertIn("0123456789012", report.warnings[0].text)
+
+    def test_a_utf8_file_with_a_bad_byte_is_not_read_as_windows_1252(self):
+        content = make_csv([book(title="Été")]).replace(
+            "Été".encode(), "Été \xe9".encode("latin-1")
+        )
+        self.assertTrue(content.startswith(b"\xef\xbb\xbf"))
+
+        report = self.run_import(content)
+
+        self.assertEqual([error.line for error in report.errors], [0])
+        self.assertIn("UTF-8", report.errors[0].text)
+        self.assertFalse(Product.objects.exists())
+
+    def test_a_windows_1252_file_without_bom_is_still_read(self):
+        report = self.run_import([book(title="Été")], encoding="cp1252")
+
+        self.assertImported(report, created=1)
+        self.assertEqual(Product.objects.get().title, "Été")
+
+    def test_names_with_a_bare_separator_survive_the_export_format(self):
+        Category.add_root(name="Mode").add_child(name="S|M>L")
+
+        report = self.run_import([book(categories="Mode > S|M>L | Books")])
+
+        self.assertImported(report, created=1)
+        self.assertEqual(
+            sorted(Product.objects.get().categories.values_list("name", flat=True)),
+            ["Books", "S|M>L"],
+        )
+        self.assertFalse(Category.objects.filter(name="S").exists())
+
+    def test_separators_typed_without_spaces_still_split(self):
+        report = self.run_import([book(categories="Books>Fiction|Comics")])
+
+        self.assertImported(report, created=1)
+        self.assertEqual(
+            sorted(Product.objects.get().categories.values_list("name", flat=True)),
+            ["Comics", "Fiction"],
+        )
+
+    def test_several_records_of_a_partner_need_the_sku_column(self):
+        product = create_product(
+            upc="111", partner_name="Book partner", partner_sku="A", price=D("10")
+        )
+        create_stockrecord(
+            product, price=D("20"), partner_name="Book partner", partner_sku="B"
+        )
+
+        report = self.run_import(
+            [{"upc": "111", "partner": "Book partner", "price": "15"}]
+        )
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("partner_sku", report.errors[0].text)
+        self.assertFalse(product.stockrecords.filter(price=D("15")).exists())
+
     def test_alerts_are_sent_even_if_the_index_fails(self):
         product = create_product(
             upc="111",
