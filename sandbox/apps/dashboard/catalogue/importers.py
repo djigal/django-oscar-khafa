@@ -71,10 +71,9 @@ MAX_BYTES = 5 * 1024 * 1024
 SCIENTIFIC_NOTATION_RE = re.compile(r"^\d(?:[.,]\d+)?E\+\d+$", re.IGNORECASE)
 MAX_ROWS = 2000  # stays well under nginx's 60 s
 
-# exported, but not imported: the id only matches a product, the others are
-# computed (rating from the reviews, dates) or belong to the orders
-# (num_allocated: overwriting it would break the reserved stock)
-IGNORED_COLUMNS = {"id", "date_created", "date_updated", "rating", "num_allocated"}
+# exported, but never written: id (it only matches a product), date_created,
+# date_updated, rating (computed from the reviews) and num_allocated (it
+# belongs to the orders: overwriting it would break the reserved stock)
 STOCK_COLUMNS = (
     "partner_sku",
     "price",
@@ -102,6 +101,7 @@ PRODUCT_COLUMNS = (
     "meta_description",
     "description",
 )
+ID_RE = re.compile(r"^[0-9]+$")
 TRUE_VALUES = {"1", "true", "vrai", "oui", "yes", "y", "o"}
 FALSE_VALUES = {"0", "false", "faux", "non", "no", "n"}
 
@@ -185,6 +185,10 @@ def split_multi(value):
     return [part.strip() for part in value.split(MULTI_SEPARATOR) if part.strip()]
 
 
+def is_id(value):
+    return bool(ID_RE.match(value))
+
+
 def decode(content):
     """Raises UnicodeDecodeError when the file is in neither encoding."""
     try:
@@ -255,6 +259,9 @@ class ProductCsvImporter:
             return []
         header_line = text.split("\n", 1)[0]
         delimiter = ";" if header_line.count(";") >= header_line.count(",") else ","
+        # the default limit, 131072 characters a cell, refuses a description
+        # with an image pasted in it; the file is capped at MAX_BYTES anyway
+        csv.field_size_limit(max(csv.field_size_limit(), MAX_BYTES))
         reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
         try:
             header = [name.strip() for name in next(reader)]
@@ -513,7 +520,7 @@ class ProductCsvImporter:
         created). Its id may come from another database: the warning shows
         it in the preview."""
         value = group.first.get("id", "")
-        if not value.isdigit():
+        if not is_id(value):
             return None
         product = Product.objects.filter(pk=int(value), upc__isnull=True).first()
         if product is not None:
@@ -526,10 +533,13 @@ class ProductCsvImporter:
         return product
 
     def find_by_id(self, value):
-        try:
-            product = Product.objects.filter(pk=int(value)).first()
-        except ValueError as error:
-            raise RowError(_('"id" must be a number.')) from error
+        if not is_id(value):
+            raise RowError(_('"id" must be a number.'))
+        product = Product.objects.filter(pk=int(value)).first()
+        if product is not None and product.pk in self.by_pk:
+            # already reached by another line of the file (which may have
+            # given it its UPC): import_product reports it
+            return product
         if product is not None and product.upc and "upc" in self.header:
             # the file says this product has no UPC: the product with this id
             # is another one (the file comes from another database)
@@ -630,7 +640,7 @@ class ProductCsvImporter:
             return group.product
         if key[0] == "upc":
             parent = Product.objects.filter(upc=reference).first()
-        elif reference.isdigit():
+        elif is_id(reference):
             parent = Product.objects.filter(pk=int(reference), upc__isnull=True).first()
         else:
             parent = None
@@ -774,16 +784,14 @@ class ProductCsvImporter:
         if "partner" not in self.header:
             self.set_only_stockrecord(product, group)
             return
-        partner_lines = {}
+        # a stock record is (product, partner), or (product, partner, SKU)
+        # when the file gives the SKUs: Oscar lets one product have several
+        # SKUs of one partner, one line each in the export
+        by_sku = "partner_sku" in self.header
+        lines = []  # (line, row, partner)
+        seen = {}
         for line, row in group.rows:
             name = row.get("partner", "")
-            if name in partner_lines:
-                raise RowError(
-                    _('Partner "%(partner)s" on lines %(first)d and %(line)d.')
-                    % {"partner": name, "first": partner_lines[name], "line": line}
-                )
-            if name:
-                partner_lines[name] = line
             if not name:
                 if any(row.get(column) for column in STOCK_COLUMNS):
                     self.report.warning(
@@ -792,9 +800,57 @@ class ProductCsvImporter:
                         _("Stock columns without a partner: ignored."),
                     )
                 continue
+            key = (name, row.get("partner_sku", "")) if by_sku else (name,)
+            if key in seen:
+                raise RowError(
+                    _('Partner "%(partner)s" on lines %(first)d and %(line)d.')
+                    % {"partner": " / ".join(key), "first": seen[key], "line": line}
+                )
+            seen[key] = line
             if product.is_parent:
                 raise RowError(_("A parent product can't have stockrecords."))
-            self.set_stockrecord(product, self.partner(name), row)
+            lines.append((line, row, self.partner(name)))
+
+        records = self.match_stockrecords(product, lines, by_sku)
+        for (_line, row, partner), record in zip(lines, records):
+            self.set_stockrecord(product, partner, row, record)
+
+    @staticmethod
+    def match_stockrecords(product, lines, by_sku):
+        """The stock record of each line, None for a new one. By SKU first;
+        a line whose SKU is new takes the record of its partner that no other
+        line matches, when there is exactly one (its SKU changed)."""
+        existing = list(product.stockrecords.all()) if product.pk else []
+        if not by_sku:
+            first = {}
+            for record in existing:
+                first.setdefault(record.partner_id, record)
+            return [first.get(partner.pk) for _line, _row, partner in lines]
+        records = [
+            next(
+                (
+                    record
+                    for record in existing
+                    if record.partner_id == partner.pk
+                    and record.partner_sku == row["partner_sku"]
+                ),
+                None,
+            )
+            for _line, row, partner in lines
+        ]
+        claimed = {record.pk for record in records if record is not None}
+        for index, (_line, _row, partner) in enumerate(lines):
+            if records[index] is not None:
+                continue
+            free = [
+                record
+                for record in existing
+                if record.partner_id == partner.pk and record.pk not in claimed
+            ]
+            if len(free) == 1:
+                records[index] = free[0]
+                claimed.add(free[0].pk)
+        return records
 
     def set_only_stockrecord(self, product, group):
         """A file without a "partner" column (``upc;price;num_in_stock``)
@@ -805,13 +861,15 @@ class ProductCsvImporter:
             return
         records = list(product.stockrecords.select_related("partner")[:2])
         if len(records) != 1:
+            if not any(group.first.get(column) for column in STOCK_COLUMNS):
+                return  # nothing to put in a stock record
             raise RowError(
                 _(
                     'Add a "partner" column: the stock columns can only go '
                     "without it to a product with exactly one stock record."
                 )
             )
-        self.set_stockrecord(product, records[0].partner, group.first)
+        self.set_stockrecord(product, records[0].partner, group.first, records[0])
 
     def partner(self, name):
         if name not in self._partners:
@@ -820,10 +878,9 @@ class ProductCsvImporter:
             raise RowError(_('Unknown partner "%s".') % name)
         return self._partners[name]
 
-    def set_stockrecord(self, product, partner, row):
-        record = product.stockrecords.filter(partner=partner).first() or StockRecord(
-            product=product, partner=partner
-        )
+    def set_stockrecord(self, product, partner, row, record):
+        if record is None:
+            record = StockRecord(product=product, partner=partner)
         if "partner_sku" in row:
             record.partner_sku = row["partner_sku"]
         if "price" in row:
@@ -910,7 +967,7 @@ class ProductCsvImporter:
         the id is a reference to a product without UPC: the file may have
         given it one."""
         kind, reference = key
-        if kind != "id" or not reference.isdigit():
+        if kind != "id" or not is_id(reference):
             return None
         if int(reference) not in self.without_upc:
             return None  # like the database lookup: upc__isnull
@@ -929,7 +986,7 @@ class ProductCsvImporter:
                 )
             return group.product
         product = Product.objects.filter(upc=reference).first()
-        if product is None and reference.isdigit():
+        if product is None and is_id(reference):
             product = Product.objects.filter(
                 pk=int(reference), upc__isnull=True
             ).first()

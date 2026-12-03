@@ -33,6 +33,7 @@ Option = get_model("catalogue", "Option")
 Partner = get_model("partner", "Partner")
 Product = get_model("catalogue", "Product")
 ProductImage = get_model("catalogue", "ProductImage")
+ProductRecommendation = get_model("catalogue", "ProductRecommendation")
 StockRecord = get_model("partner", "StockRecord")
 
 User = get_user_model()
@@ -444,6 +445,51 @@ class ProductCsvImporterTest(ImporterTestCase):
         )
         self.assertEqual(response.status_code, 200)
         return b"".join(response.streaming_content)
+
+    def test_the_export_keeps_the_ranking_of_the_recommendations(self):
+        product = create_product(upc="A", title="A", product_class="Book")
+        product.categories.add(Category.add_root(name="Books"))
+        older = create_product(upc="OLD", title="Old")
+        newer = create_product(upc="NEW", title="New")
+        ProductRecommendation.objects.create(
+            primary=product, recommendation=older, ranking=10
+        )
+        ProductRecommendation.objects.create(
+            primary=product, recommendation=newer, ranking=1
+        )
+
+        exported = self.export_rows(product)
+        self.assertIn(b"OLD | NEW", exported)
+        report = self.run_import(exported)
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(
+            [p.upc for p in product.sorted_recommended_products], ["OLD", "NEW"]
+        )
+
+    def test_two_skus_of_one_partner_survive_a_round_trip(self):
+        product = create_product(
+            upc="111",
+            title="Snow Crash",
+            product_class="Book",
+            partner_name="Book partner",
+            partner_sku="SKU-1",
+            price=D("10"),
+        )
+        product.categories.add(Category.add_root(name="Books"))
+        create_stockrecord(
+            product, price=D("12"), partner_name="Book partner", partner_sku="SKU-2"
+        )
+        exported = self.export_rows(product).decode("utf-8-sig")
+
+        edited = exported.replace(";12.00;", ";13.00;")
+        report = self.run_import(edited.encode("utf-8-sig"))
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(
+            sorted(product.stockrecords.values_list("partner_sku", "price")),
+            [("SKU-1", D("10.00")), ("SKU-2", D("13.00"))],
+        )
 
     def test_round_trip_of_a_parent_and_its_variants(self):
         clothing = ProductClassFactory(name="Clothing")
@@ -921,6 +967,94 @@ class ProductCsvImporterTest(ImporterTestCase):
             [(warning.line, warning.text) for warning in report.warnings],
             [(3, '"attr:pages" differs from line 2: ignored.')],
         )
+
+    def test_a_new_sku_renames_the_only_record_of_its_partner(self):
+        product = create_product(
+            upc="111", partner_name="Book partner", partner_sku="OLD", price=D("1")
+        )
+
+        report = self.run_import(
+            [{"upc": "111", "partner": "Book partner", "partner_sku": "NEW"}]
+        )
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(
+            list(product.stockrecords.values_list("partner_sku", flat=True)), ["NEW"]
+        )
+
+    def test_a_second_sku_of_a_partner_adds_a_record(self):
+        product = create_product(
+            upc="111", partner_name="Book partner", partner_sku="SKU-1", price=D("1")
+        )
+
+        report = self.run_import(
+            [
+                book(partner_sku="SKU-1", price="1"),
+                book(partner_sku="SKU-2", price="2"),
+            ]
+        )
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(
+            sorted(product.stockrecords.values_list("partner_sku", "price")),
+            [("SKU-1", D("1.00")), ("SKU-2", D("2.00"))],
+        )
+
+    def test_a_long_description_is_read(self):
+        description = "<p>" + "x" * 200_000 + "</p>"
+
+        report = self.run_import([book(description=description)])
+
+        self.assertImported(report, created=1)
+        self.assertEqual(Product.objects.get().description, description)
+
+    def test_empty_stock_cells_without_partner_column_need_no_record(self):
+        report = self.run_import(
+            [
+                {
+                    "upc": "NEW",
+                    "title": "New",
+                    "product_class": "Book",
+                    "price": "",
+                    "num_in_stock": "",
+                }
+            ]
+        )
+
+        self.assertImported(report, created=1)
+        self.assertFalse(StockRecord.objects.exists())
+
+    def test_an_id_with_other_digits_is_a_clear_error(self):
+        create_product(upc=None, title="No UPC", product_class="Book")
+
+        for value in ("²", "١"):
+            with self.subTest(value=value):
+                report = self.run_import([book(upc="", id=value)])
+
+                self.assertEqual(
+                    [error.text for error in report.errors],
+                    ['"id" must be a number.'],
+                )
+
+    def test_an_id_after_the_line_that_gave_its_upc_is_the_same_product(self):
+        product = create_product(upc=None, title="No UPC", product_class="Book")
+        Partner.objects.create(name="Other partner")
+
+        report = self.run_import(
+            [
+                book(id=str(product.pk), upc="NEW", title="No UPC"),
+                book(
+                    id=str(product.pk),
+                    upc="",
+                    title="No UPC",
+                    partner="Other partner",
+                    partner_sku="O",
+                ),
+            ]
+        )
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("Same product as line 2", report.errors[0].text)
 
     def test_alerts_are_sent_even_if_the_index_fails(self):
         product = create_product(

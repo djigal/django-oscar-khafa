@@ -16,6 +16,7 @@ partner_product_visibility_q = get_class(
 Category = get_model("catalogue", "Category")
 Product = get_model("catalogue", "Product")
 ProductAttributeValue = get_model("catalogue", "ProductAttributeValue")
+ProductRecommendation = get_model("catalogue", "ProductRecommendation")
 StockRecord = get_model("partner", "StockRecord")
 
 # Excel (and LibreOffice) run a cell starting with one of these as a formula:
@@ -127,7 +128,13 @@ class ExportProductsCsvAction(BulkAction):
                 "categories",
                 "images",
                 "product_options",
-                "recommended_products",
+                # by ranking, which the import reads back from the order
+                Prefetch(
+                    "primary_recommendations",
+                    queryset=ProductRecommendation.objects.select_related(
+                        "recommendation"
+                    ).order_by("-ranking", "pk"),
+                ),
             )
             .order_by("parent__title", "parent_id", "title", "pk")
         )
@@ -189,8 +196,8 @@ class ExportProductsCsvAction(BulkAction):
                 option.name for option in product.product_options.all()
             ),
             "recommended_products": MULTI_SEPARATOR.join(
-                recommended.upc or str(recommended.pk)
-                for recommended in product.recommended_products.all()
+                link.recommendation.upc or str(link.recommendation.pk)
+                for link in product.primary_recommendations.all()
             ),
             "meta_title": product.meta_title or "",
             "meta_description": product.meta_description or "",
