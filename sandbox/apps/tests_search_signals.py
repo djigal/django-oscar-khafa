@@ -76,6 +76,19 @@ class DeferrableSignalProcessorTest(TemporaryIndexMixin, TestCase):
 
         self.assertEqual(self.indexed_titles(), ["Neuromancer", "Snow Crash"])
 
+    def test_flush_reindexes_the_parents_of_the_saved_variants(self):
+        parent = create_product(title="T-shirt", structure="parent")
+        child = create_product(title="T-shirt M", parent=parent)
+        connections["default"].get_backend().clear()
+        # changed without a signal: only the variant is saved below
+        Product.objects.filter(pk=parent.pk).update(title="T-shirt bio")
+        with defer_indexing() as changes:
+            child.save()
+
+        self.processor.flush(changes)
+
+        self.assertIn("T-shirt bio", self.indexed_titles())
+
     def test_flush_removes_the_deleted_products(self):
         product = create_product(title="Neuromancer")
         self.assertEqual(self.indexed_titles(), ["Neuromancer"])

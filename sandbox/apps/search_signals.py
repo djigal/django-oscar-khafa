@@ -65,6 +65,7 @@ class DeferrableSignalProcessor(RealtimeSignalProcessor):
         """Index what ``changes`` noted: the saved objects as they are in the
         database now, one backend update per model."""
         for sender, pks in changes.saved.items():
+            pks = self.with_parents(sender, pks)
             for using, index in self._indexes(sender):
                 objects = [
                     obj
@@ -76,6 +77,18 @@ class DeferrableSignalProcessor(RealtimeSignalProcessor):
         for sender, instances in changes.deleted.items():
             for instance in instances.values():
                 super().handle_delete(sender, instance)
+
+    @staticmethod
+    def with_parents(sender, pks):
+        """The parents of the saved variants too: a parent's index document
+        holds what comes from its variants (price, stock), and an import may
+        only save the variants."""
+        if not any(field.name == "parent" for field in sender._meta.fields):
+            return pks
+        parents = sender._default_manager.filter(
+            pk__in=pks, parent__isnull=False
+        ).values_list("parent_id", flat=True)
+        return set(pks) | set(parents)
 
     def _indexes(self, sender):
         for using in self.connection_router.for_write():
