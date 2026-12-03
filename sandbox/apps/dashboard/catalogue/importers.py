@@ -204,6 +204,11 @@ class ProductCsvImporter:
         self._options = {}
         self.header = []
         self.by_key = {}  # ("upc", UPC) or ("id", id) -> ProductRows of the file
+        # pk of a product already in the database -> its ProductRows: finds
+        # it by its id after the file gave it a UPC, and a second group
+        # reaching it
+        self.by_pk = {}
+        self.without_upc = set()  # pks of the products that had no UPC
         self.previous_titles = {}  # id(product) -> its title before the import
 
     # ------------------------------------------------------------------ run
@@ -427,6 +432,21 @@ class ProductCsvImporter:
     def import_product(self, group):
         row = group.first
         product, created = self.find_product(group)
+        if not created:
+            other = self.by_pk.get(product.pk)
+            if other is not None:
+                # lines of one product with different keys (the UPC filled in
+                # on some of them only): it would be imported twice
+                raise RowError(
+                    _(
+                        "Same product as line %(line)d (id %(id)s): give all "
+                        "the lines of a product the same UPC."
+                    )
+                    % {"line": other.line, "id": product.pk}
+                )
+            self.by_pk[product.pk] = group
+            if not product.upc:
+                self.without_upc.add(product.pk)
         group.product, group.created = product, created
         # what the export wrote on the lines of its variants (set_child_fields)
         self.previous_titles[id(product)] = product.title
@@ -512,6 +532,14 @@ class ProductCsvImporter:
                     _('Unknown structure "%s" (standalone, parent or child).')
                     % row["structure"]
                 )
+            if (
+                product.is_parent
+                and row["structure"] != Product.PARENT
+                and product.pk
+                and product.children.exists()
+            ):
+                # its variants would hang from a product that is no parent
+                raise RowError(_("This product has variants: it must stay a parent."))
             product.structure = row["structure"]
         elif created and self.has_parent(row):
             product.structure = Product.CHILD
@@ -575,7 +603,7 @@ class ProductCsvImporter:
         else:
             return None
         reference = key[1]
-        group = self.by_key.get(key)
+        group = self.by_key.get(key) or self.group_by_pk(key)
         if group is not None:
             if group.failed or group.product is None:
                 raise RowError(_("The parent %s has an error.") % reference)
@@ -842,8 +870,23 @@ class ProductCsvImporter:
                 defaults={"ranking": ranking},
             )
 
+    def group_by_pk(self, key):
+        """The group of the file that updates the product with this id, when
+        the id is a reference to a product without UPC: the file may have
+        given it one."""
+        kind, reference = key
+        if kind != "id" or not reference.isdigit():
+            return None
+        if int(reference) not in self.without_upc:
+            return None  # like the database lookup: upc__isnull
+        return self.by_pk.get(int(reference))
+
     def recommended(self, reference):
         group = self.by_key.get(("upc", reference))
+        if group is None and not Product.objects.filter(upc=reference).exists():
+            group = self.by_key.get(("id", reference)) or self.group_by_pk(
+                ("id", reference)
+            )
         if group is not None:
             if group.failed or group.product is None:
                 raise RowError(

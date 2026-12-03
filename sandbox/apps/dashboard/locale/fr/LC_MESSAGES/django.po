@@ -231,3 +231,13 @@ msgstr "Partenaire « %(partner)s » sur les lignes %(first)d et %(line)d."
 
 msgid "Empty category name in \"%s\"."
 msgstr "Nom de catégorie vide dans « %s »."
+
+msgid ""
+"Same product as line %(line)d (id %(id)s): give all the lines of a product "
+"the same UPC."
+msgstr ""
+"Même produit que la ligne %(line)d (id %(id)s) : donnez le même UPC à toutes "
+"les lignes d'un produit."
+
+msgid "This product has variants: it must stay a parent."
+msgstr "Ce produit a des variantes : il doit rester un parent."

@@ -496,6 +496,116 @@ class ProductCsvImporterTest(ImporterTestCase):
         self.assertImported(report, updated=2)
         self.assertEqual(Product.objects.get(upc="TS-M").title, "T-shirt M2")
 
+    def make_parent_without_upc(self):
+        ProductClassFactory(name="Clothing")
+        parent = create_product(
+            upc=None, title="T-shirt", structure="parent", product_class="Clothing"
+        )
+        create_product(
+            upc="TS-M",
+            title="T-shirt M",
+            parent=parent,
+            price=D("10"),
+            partner_name="Book partner",
+            partner_sku="TS-M",
+        )
+        return parent
+
+    @staticmethod
+    def edit_rows(exported, edit):
+        rows = list(
+            csv.DictReader(io.StringIO(exported.decode("utf-8-sig")), delimiter=";")
+        )
+        for row in rows:
+            edit(row)
+        return make_csv(rows)
+
+    def test_a_upc_given_to_a_parent_keeps_its_variants(self):
+        parent = self.make_parent_without_upc()
+
+        def give_upc(row):
+            if row["id"] == str(parent.pk):
+                row["upc"] = "TS"
+
+        report = self.run_import(self.edit_rows(self.export_rows(parent), give_upc))
+
+        self.assertImported(report, updated=2)
+        parent.refresh_from_db()
+        self.assertEqual(parent.upc, "TS")
+        self.assertEqual(Product.objects.get(upc="TS-M").parent, parent)
+
+    def test_a_upc_given_to_a_recommended_product_keeps_the_recommendation(self):
+        target = create_product(upc=None, title="No UPC", product_class="Book")
+
+        report = self.run_import(
+            [
+                book(
+                    id=str(target.pk),
+                    upc="NEW",
+                    title="No UPC",
+                    partner_sku="S1",
+                    recommended_products="",
+                ),
+                book(recommended_products=str(target.pk)),
+            ]
+        )
+
+        self.assertImported(report, created=1, updated=1)
+        product = Product.objects.get(upc="111")
+        self.assertEqual(list(product.recommended_products.all()), [target])
+
+    def test_a_parent_with_variants_must_stay_a_parent(self):
+        parent = self.make_parent_without_upc()
+
+        report = self.run_import(
+            [
+                {
+                    "id": str(parent.pk),
+                    "structure": "standalone",
+                    "product_class": "Clothing",
+                }
+            ]
+        )
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("variants", report.errors[0].text)
+        parent.refresh_from_db()
+        self.assertTrue(parent.is_parent)
+
+    def test_a_parent_without_variants_can_become_standalone(self):
+        parent = create_product(
+            upc="P", title="Parent", structure="parent", product_class="Book"
+        )
+
+        report = self.run_import([{"upc": "P", "structure": "standalone"}])
+
+        self.assertImported(report, updated=1)
+        parent.refresh_from_db()
+        self.assertTrue(parent.is_standalone)
+
+    def test_lines_of_one_product_with_different_keys_are_refused(self):
+        product = create_product(upc=None, title="No UPC", product_class="Book")
+        Partner.objects.create(name="Other partner")
+
+        for first, second in (("", "X"), ("X", "")):
+            with self.subTest(first=first, second=second):
+                report = self.run_import(
+                    [
+                        book(id=str(product.pk), upc=first, title="A"),
+                        book(
+                            id=str(product.pk),
+                            upc=second,
+                            title="B",
+                            partner="Other partner",
+                            partner_sku="O",
+                        ),
+                    ]
+                )
+
+                self.assertEqual(len(report.errors), 1)
+                product.refresh_from_db()
+                self.assertEqual((product.upc, product.title), ("", "No UPC"))
+
     def test_a_variant_without_parent_is_a_line_error(self):
         ProductClassFactory(name="Clothing")
         report = self.run_import(
