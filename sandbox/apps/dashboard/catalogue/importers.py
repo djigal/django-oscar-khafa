@@ -65,8 +65,10 @@ ProductRecommendation = get_model("catalogue", "ProductRecommendation")
 StockRecord = get_model("partner", "StockRecord")
 
 MAX_BYTES = 5 * 1024 * 1024
-# a UPC that Excel saved as a number in scientific notation: "9,78123E+12"
-SCIENTIFIC_NOTATION_RE = re.compile(r"^\d+(?:[.,]\d+)?E[+-]?\d+$", re.IGNORECASE)
+# a UPC that Excel saved as a number in scientific notation: "9,78123E+12",
+# "1E+12" (one digit before the separator, a positive exponent); a real UPC
+# such as "2024E01" does not look like that
+SCIENTIFIC_NOTATION_RE = re.compile(r"^\d(?:[.,]\d+)?E\+\d+$", re.IGNORECASE)
 MAX_ROWS = 2000  # stays well under nginx's 60 s
 
 # exported, but not imported: the id only matches a product, the others are
@@ -279,6 +281,23 @@ class ProductCsvImporter:
                     return []
                 if not any(cell.strip() for cell in cells):
                     continue
+                if any(cell.strip() for cell in cells[len(header) :]):
+                    # typically a ";" outside quotes in a text edited by hand:
+                    # every following value would be one column off
+                    report.error(
+                        line,
+                        "",
+                        _(
+                            "This line has %(cells)d cells, the header "
+                            '%(columns)d: a "%(delimiter)s" outside quotes?'
+                        )
+                        % {
+                            "cells": len(cells),
+                            "columns": len(header),
+                            "delimiter": delimiter,
+                        },
+                    )
+                    continue
                 # Excel drops the empty cells at the end of some lines: a
                 # missing cell is an empty one, for every column alike
                 cells = cells + [""] * (len(header) - len(cells))
@@ -325,13 +344,32 @@ class ProductCsvImporter:
         return ("line", line)  # no key: a new product per line
 
     def check_consistent(self, group):
+        """Only the first line of a product gives its fields: the others only
+        give a stock record each."""
+        product_columns = list(PRODUCT_COLUMNS) + [
+            name for name in self.header if name.startswith(ATTRIBUTE_PREFIX)
+        ]
+        # without a "partner" column, the stock columns go to the only stock
+        # record of the product, from the first line too
+        stock_columns = [] if "partner" in self.header else STOCK_COLUMNS
         for line, row in group.rows[1:]:
-            for column in PRODUCT_COLUMNS:
+            for column in product_columns:
                 if column in row and row[column] != group.first.get(column):
                     self.report.warning(
                         line,
                         group.label,
                         _('"%(column)s" differs from line %(line)d: ignored.')
+                        % {"column": column, "line": group.line},
+                    )
+            for column in stock_columns:
+                if column in row and row[column] != group.first.get(column):
+                    self.report.error(
+                        line,
+                        group.label,
+                        _(
+                            '"%(column)s" differs from line %(line)d: add a '
+                            '"partner" column to give a stock record per line.'
+                        )
                         % {"column": column, "line": group.line},
                     )
 
@@ -633,6 +671,8 @@ class ProductCsvImporter:
             return
         categories = []
         for name in names:
+            if not all(part.strip() for part in name.split(">")):
+                raise RowError(_('Empty category name in "%s".') % name)
             try:
                 categories.append(create_from_breadcrumbs(name))
             except ValueError as error:
@@ -671,8 +711,16 @@ class ProductCsvImporter:
         if "partner" not in self.header:
             self.set_only_stockrecord(product, group)
             return
+        partner_lines = {}
         for line, row in group.rows:
             name = row.get("partner", "")
+            if name in partner_lines:
+                raise RowError(
+                    _('Partner "%(partner)s" on lines %(first)d and %(line)d.')
+                    % {"partner": name, "first": partner_lines[name], "line": line}
+                )
+            if name:
+                partner_lines[name] = line
             if not name:
                 if any(row.get(column) for column in STOCK_COLUMNS):
                     self.report.warning(

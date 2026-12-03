@@ -211,3 +211,23 @@ msgstr ""
 "Dans Excel, formatez les colonnes upc, parent_upc et recommended_products en "
 "texte avant de modifier : sinon Excel transforme les longs UPC en nombres et "
 "supprime leurs zéros en tête, et les produits seraient créés une seconde fois."
+
+msgid ""
+"This line has %(cells)d cells, the header %(columns)d: a \"%(delimiter)s\" "
+"outside quotes?"
+msgstr ""
+"Cette ligne a %(cells)d cellules, l'en-tête %(columns)d : un « %(delimiter)s » "
+"hors guillemets ?"
+
+msgid ""
+"\"%(column)s\" differs from line %(line)d: add a \"partner\" column to give a "
+"stock record per line."
+msgstr ""
+"« %(column)s » diffère de la ligne %(line)d : ajoutez une colonne « partner » "
+"pour donner un stock par ligne."
+
+msgid "Partner \"%(partner)s\" on lines %(first)d and %(line)d."
+msgstr "Partenaire « %(partner)s » sur les lignes %(first)d et %(line)d."
+
+msgid "Empty category name in \"%s\"."
+msgstr "Nom de catégorie vide dans « %s »."

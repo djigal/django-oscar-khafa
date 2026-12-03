@@ -639,6 +639,75 @@ class ProductCsvImporterTest(ImporterTestCase):
         self.assertEqual(product.description, "")
         self.assertEqual(product.attr.pages, 320)
 
+    def test_a_real_upc_with_an_e_is_not_taken_for_a_number(self):
+        report = self.run_import(
+            [book(upc="2024E01"), book(upc="1E5", partner_sku="S")]
+        )
+
+        self.assertImported(report, created=2)
+
+    def test_an_excel_number_without_decimals_is_refused(self):
+        report = self.run_import([book(upc="1E+12")])
+
+        self.assertEqual([error.line for error in report.errors], [2])
+
+    def test_a_line_longer_than_the_header_is_an_error(self):
+        content = "upc;title;product_class\r\n111;Snow Crash;Book; small\r\n"
+
+        report = self.run_import(content.encode())
+
+        self.assertEqual([error.line for error in report.errors], [2])
+        self.assertFalse(Product.objects.exists())
+
+    def test_empty_cells_after_the_header_are_accepted(self):
+        content = "upc;title;product_class\r\n111;Snow Crash;Book;;\r\n"
+
+        report = self.run_import(content.encode())
+
+        self.assertImported(report, created=1)
+
+    def test_an_empty_category_name_is_an_error(self):
+        report = self.run_import([book(categories="Books > ")])
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertFalse(Category.objects.filter(name="").exists())
+
+    def test_the_same_partner_twice_for_a_product_is_an_error(self):
+        report = self.run_import([book(), book(price="20.00")])
+
+        self.assertEqual([error.line for error in report.errors], [2])
+        self.assertIn("3", report.errors[0].text)
+        self.assertFalse(Product.objects.exists())
+
+    def test_stock_lines_without_partner_column_must_agree(self):
+        create_product(upc="111", partner_name="Book partner", price=D("1"))
+
+        report = self.run_import(
+            [{"upc": "111", "price": "10"}, {"upc": "111", "price": "12"}]
+        )
+
+        self.assertEqual([error.line for error in report.errors], [3])
+        self.assertFalse(StockRecord.objects.filter(price=D("10")).exists())
+
+    def test_attributes_differing_between_lines_give_a_warning(self):
+        ProductAttributeFactory(
+            product_class=self.book_class, code="pages", type="integer"
+        )
+        Partner.objects.create(name="Other partner")
+
+        report = self.run_import(
+            [
+                book(**{"attr:pages": "320"}),
+                book(partner="Other partner", partner_sku="O", **{"attr:pages": "1"}),
+            ]
+        )
+
+        self.assertImported(report, created=1)
+        self.assertEqual(
+            [(warning.line, warning.text) for warning in report.warnings],
+            [(3, '"attr:pages" differs from line 2: ignored.')],
+        )
+
     def test_alerts_are_sent_even_if_the_index_fails(self):
         product = create_product(
             upc="111",
