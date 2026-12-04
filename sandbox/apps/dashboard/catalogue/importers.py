@@ -51,8 +51,9 @@ ExportProductsCsvAction, ATTRIBUTE_PREFIX, FORMULA_PREFIXES, EXPORT_SEPARATOR = 
         ),
     )
 )
-# " | " in the export; split on "|" so that "A|B" typed by hand works too
-MULTI_SEPARATOR = EXPORT_SEPARATOR.strip()
+# " | " and " > " exactly as the export writes them, never the bare
+# characters: a name may hold a "|" or a ">" ("Hi-Fi>Audio", "S|M")
+BREADCRUMB_SEPARATOR = " > "
 
 AttributeOption = get_model("catalogue", "AttributeOption")
 Category = get_model("catalogue", "Category")
@@ -102,6 +103,9 @@ PRODUCT_COLUMNS = (
     "meta_description",
     "description",
 )
+# "#42" in recommended_products: the product 42, which has no UPC (a bare
+# "42" is a UPC first)
+ID_PREFIX = "#"
 ID_RE = re.compile(r"^[0-9]+$")
 # free text, kept as written (spaces, line breaks); the attributes are
 # stripped by attribute_value(), except text ones
@@ -194,16 +198,15 @@ def unneutralise(value):
 
 
 def split_multi(value):
-    """On " | ", as the export writes it, so that a name holding a bare "|"
-    survives; on "|" in a cell typed by hand without spaces."""
-    separator = EXPORT_SEPARATOR if EXPORT_SEPARATOR in value else MULTI_SEPARATOR
-    return [part.strip() for part in value.split(separator) if part.strip()]
+    return [part.strip() for part in value.split(EXPORT_SEPARATOR) if part.strip()]
 
 
-def breadcrumb_separator(path):
-    """ " > " as the export writes it, so that a name holding a bare ">"
-    survives; ">" in a path typed by hand without spaces."""
-    return " > " if " > " in path else ">"
+def number_text(value):
+    """ "1 234,50" as a French Excel writes it (no-break or narrow no-break
+    space between the thousands) -> "1234.50"."""
+    for space in (" ", "\u00a0", "\u202f"):
+        value = value.replace(space, "")
+    return value.replace(",", ".")
 
 
 def is_id(value):
@@ -298,7 +301,16 @@ class ProductCsvImporter:
                         "The file is in UTF-8, except byte %d: save it again "
                         "in UTF-8."
                     )
-                    % (error.start + 1),
+                    # utf-8-sig counts from after the BOM
+                    % (
+                        error.start
+                        + 1
+                        + (
+                            len(codecs.BOM_UTF8)
+                            if content.startswith(codecs.BOM_UTF8)
+                            else 0
+                        )
+                    ),
                 )
             else:
                 report.error(
@@ -829,7 +841,7 @@ class ProductCsvImporter:
             return self.integer(value, code)
         if attribute.type == attribute.FLOAT:
             try:
-                return float(value.replace(",", "."))
+                return float(number_text(value))
             except ValueError as error:
                 raise RowError(_('"%s" must be a number.') % code) from error
         if attribute.type == attribute.BOOLEAN:
@@ -871,11 +883,12 @@ class ProductCsvImporter:
             return
         categories = []
         for name in names:
-            separator = breadcrumb_separator(name)
-            if not all(part.strip() for part in name.split(separator)):
+            # "Books > " is "Books >" once the cell is stripped
+            parts = name.split(BREADCRUMB_SEPARATOR)
+            if not all(part.strip() for part in parts) or name.endswith(">"):
                 raise RowError(_('Empty category name in "%s".') % name)
             try:
-                categories.append(create_from_breadcrumbs(name, separator))
+                categories.append(create_from_breadcrumbs(name, BREADCRUMB_SEPARATOR))
             except ValueError as error:
                 raise RowError(error) from error
         ProductCategory.objects.filter(product=product).exclude(
@@ -988,13 +1001,16 @@ class ProductCsvImporter:
     def set_only_stockrecord(self, product, group):
         """A file without a "partner" column (``upc;price;num_in_stock``)
         updates the only stock record of each product."""
-        if product.is_parent or not any(
-            column in self.header for column in STOCK_COLUMNS
-        ):
+        if not any(column in self.header for column in STOCK_COLUMNS):
+            return
+        has_values = any(group.first.get(column) for column in STOCK_COLUMNS)
+        if product.is_parent:
+            if has_values:
+                raise RowError(_("A parent product can't have stockrecords."))
             return
         records = list(product.stockrecords.select_related("partner")[:2])
         if len(records) != 1:
-            if not any(group.first.get(column) for column in STOCK_COLUMNS):
+            if not has_values:
                 return  # nothing to put in a stock record
             raise RowError(
                 _(
@@ -1002,7 +1018,20 @@ class ProductCsvImporter:
                     "without it to a product with exactly one stock record."
                 )
             )
-        self.set_stockrecord(product, records[0].partner, group.first, records[0])
+        record = records[0]
+        row = dict(group.first)
+        # the SKU only says which record: never renamed here (a SKU whose
+        # leading zeros Excel dropped would be renamed for good)
+        sku = row.pop("partner_sku", "")
+        if sku and sku != record.partner_sku:
+            raise RowError(
+                _(
+                    'SKU "%(sku)s" differs from the one of the stock record, '
+                    '"%(current)s": change it in the dashboard.'
+                )
+                % {"sku": sku, "current": record.partner_sku}
+            )
+        self.set_stockrecord(product, record.partner, row, record)
 
     def partner(self, name):
         return self.by_name(Partner, name, self._partners, _('Unknown partner "%s".'))
@@ -1117,6 +1146,8 @@ class ProductCsvImporter:
         return self.by_pk.get(int(reference))
 
     def recommended(self, reference):
+        if reference.startswith(ID_PREFIX):
+            return self.recommended_by_id(reference, reference[len(ID_PREFIX) :])
         group = self.by_key.get(("upc", reference))
         if group is None and not Product.objects.filter(upc=reference).exists():
             group = self.by_key.get(("id", reference)) or self.group_by_pk(
@@ -1137,6 +1168,21 @@ class ProductCsvImporter:
             raise RowError(_('Unknown recommended product "%s".') % reference)
         return product
 
+    def recommended_by_id(self, reference, value):
+        if not is_id(value):
+            raise RowError(_('Unknown recommended product "%s".') % reference)
+        group = self.by_key.get(("id", value)) or self.group_by_pk(("id", value))
+        if group is not None:
+            if group.failed or group.product is None:
+                raise RowError(
+                    _("The recommended product %s has an error.") % reference
+                )
+            return group.product
+        product = Product.objects.filter(pk=int(value), upc__isnull=True).first()
+        if product is None:
+            raise RowError(_('Unknown recommended product "%s".') % reference)
+        return product
+
     # --------------------------------------------------------------- values
 
     @staticmethod
@@ -1153,7 +1199,7 @@ class ProductCsvImporter:
         if value == "" and allow_empty:
             return None
         try:
-            return int(value)
+            return int(number_text(value))
         except ValueError as error:
             raise RowError(_('"%s" must be a whole number.') % name) from error
 
@@ -1162,7 +1208,7 @@ class ProductCsvImporter:
         if value == "":
             return None
         try:
-            return Decimal(value.replace(",", ".").replace(" ", ""))
+            return Decimal(number_text(value))
         except InvalidOperation as error:
             raise RowError(_('"%s" must be a number.') % name) from error
 

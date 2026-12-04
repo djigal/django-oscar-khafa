@@ -469,6 +469,20 @@ class ProductCsvImporterTest(ImporterTestCase):
             [p.upc for p in product.sorted_recommended_products], ["OLD", "NEW"]
         )
 
+    def test_a_recommended_product_without_upc_survives_a_round_trip(self):
+        product = create_product(upc="A", title="A", product_class="Book")
+        product.categories.add(Category.add_root(name="Books"))
+        target = create_product(upc=None, title="No UPC")
+        create_product(upc=str(target.pk), title="UPC equal to the id")
+        ProductRecommendation.objects.create(primary=product, recommendation=target)
+
+        exported = self.export_rows(product)
+        self.assertIn(f";#{target.pk};".encode(), exported)
+        report = self.run_import(exported)
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(list(product.recommended_products.all()), [target])
+
     def test_two_skus_of_one_partner_survive_a_round_trip(self):
         product = create_product(
             upc="111",
@@ -1130,13 +1144,25 @@ class ProductCsvImporterTest(ImporterTestCase):
         )
         self.assertFalse(Category.objects.filter(name="S").exists())
 
-    def test_separators_typed_without_spaces_still_split(self):
-        report = self.run_import([book(categories="Books>Fiction|Comics")])
+    def test_only_the_separators_of_the_export_split(self):
+        Option.objects.create(name="S|M")
+        report = self.run_import(
+            [
+                book(
+                    categories="Hi-Fi>Audio | Books > Fiction|Comics",
+                    product_options="S|M",
+                )
+            ]
+        )
 
         self.assertImported(report, created=1)
+        product = Product.objects.get()
         self.assertEqual(
-            sorted(Product.objects.get().categories.values_list("name", flat=True)),
-            ["Comics", "Fiction"],
+            sorted(product.categories.values_list("name", flat=True)),
+            ["Fiction|Comics", "Hi-Fi>Audio"],
+        )
+        self.assertEqual(
+            list(product.product_options.values_list("name", flat=True)), ["S|M"]
         )
 
     def test_several_records_of_a_partner_need_the_sku_column(self):
@@ -1315,6 +1341,79 @@ class ProductCsvImporterTest(ImporterTestCase):
             report = self.run_import(b"upc;title\n")
 
         self.assertEqual([error.line for error in report.errors], [3])
+
+    def test_a_recommended_id_is_never_taken_for_a_upc(self):
+        target = create_product(upc=None, title="No UPC")
+        create_product(upc=str(target.pk), title="UPC equal to the id")
+
+        report = self.run_import([book(recommended_products=f"#{target.pk}")])
+
+        self.assertImported(report, created=1)
+        product = Product.objects.get(upc="111")
+        self.assertEqual(list(product.recommended_products.all()), [target])
+
+    def test_the_sku_of_a_stock_only_file_is_never_renamed(self):
+        product = create_product(
+            upc="111", partner_name="Book partner", partner_sku="00123", price=D("1")
+        )
+
+        report = self.run_import(
+            [{"upc": "111", "partner_sku": "123", "num_in_stock": "4"}]
+        )
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("00123", report.errors[0].text)
+        self.assertEqual(product.stockrecords.get().partner_sku, "00123")
+
+    def test_the_same_sku_in_a_stock_only_file_updates_the_record(self):
+        product = create_product(
+            upc="111", partner_name="Book partner", partner_sku="00123", price=D("1")
+        )
+
+        report = self.run_import(
+            [{"upc": "111", "partner_sku": "00123", "num_in_stock": "4"}]
+        )
+
+        self.assertImported(report, updated=1)
+        self.assertEqual(product.stockrecords.get().num_in_stock, 4)
+
+    def test_stock_on_a_parent_in_a_stock_only_file_is_an_error(self):
+        create_product(upc="P", title="Parent", structure="parent")
+
+        report = self.run_import([{"upc": "P", "price": "19.90"}])
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("parent", report.errors[0].text)
+
+    def test_the_bad_byte_of_a_utf8_file_is_given_from_the_start(self):
+        content = make_csv([book(title="abc")]).replace(b"abc", b"abc\xff")
+
+        report = self.run_import(content)
+
+        position = content.index(b"\xff") + 1
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn(str(position), report.errors[0].text)
+
+    def test_french_thousands_separators(self):
+        ProductAttributeFactory(
+            product_class=self.book_class, code="weight", type="float"
+        )
+
+        report = self.run_import(
+            [
+                book(
+                    price="1\u00a0234,50",
+                    num_in_stock="1\u202f200",
+                    **{"attr:weight": "1\u00a0000,5"},
+                )
+            ],
+            encoding="utf-8-sig",
+        )
+
+        self.assertImported(report, created=1)
+        record = StockRecord.objects.get()
+        self.assertEqual((record.price, record.num_in_stock), (D("1234.50"), 1200))
+        self.assertEqual(Product.objects.get().attr.weight, 1000.5)
 
     def test_alerts_are_sent_even_if_the_index_fails(self):
         product = create_product(
@@ -1528,6 +1627,20 @@ class ProductImportViewTest(ImporterTestCase):
         self.assertIsNone(response.context["token"])
         self.assertEqual(len(response.context["report"].errors), 1)
         self.assertNotContains(response, 'name="token"')
+
+    def test_an_unexpected_error_at_the_confirmation_is_explained(self):
+        response = self.upload([book()])
+        token = response.context["token"]
+
+        with mock.patch(
+            "apps.dashboard.catalogue.views.ProductCsvImporter.run",
+            side_effect=TypeError("boom"),
+        ), self.assertLogs("apps.dashboard.catalogue.views", "ERROR"):
+            response = self.client.post(self.url, {"token": token}, follow=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "nothing was imported")
+        self.assertFalse(Product.objects.exists())
 
     def test_a_failed_confirmation_shows_a_clean_form(self):
         token = self.upload([book()]).context["token"]

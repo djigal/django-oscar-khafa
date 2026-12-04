@@ -197,7 +197,9 @@ class ExportProductsCsvAction(BulkAction):
                 option.name for option in product.product_options.all()
             ),
             "recommended_products": MULTI_SEPARATOR.join(
-                link.recommendation.upc or str(link.recommendation.pk)
+                # "#42": the id of a product without UPC, never taken for
+                # the UPC "42" by the import
+                link.recommendation.upc or f"#{link.recommendation.pk}"
                 for link in product.primary_recommendations.all()
             ),
             "meta_title": product.meta_title or "",

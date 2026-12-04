@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 
@@ -15,6 +16,8 @@ ProductImportForm = get_class("dashboard.catalogue.forms", "ProductImportForm")
 ProductCsvImporter = get_class("dashboard.catalogue.importers", "ProductCsvImporter")
 
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
+
+logger = logging.getLogger(__name__)
 
 
 class ProductImportView(FormView):
@@ -84,7 +87,21 @@ class ProductImportView(FormView):
             )
             return redirect("dashboard:catalogue-product-import")
 
-        report = ProductCsvImporter().run(pending["content"], dry_run=False)
+        try:
+            report = ProductCsvImporter().run(pending["content"], dry_run=False)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # run() rolled its transaction back: nothing was imported, and the
+            # token is gone, so say it instead of a bare 500
+            logger.exception("Product import failed")
+            messages.error(
+                self.request,
+                _(
+                    "An unexpected error stopped the import: nothing was "
+                    "imported. Send the file again; if it fails again, tell "
+                    "the site administrator."
+                ),
+            )
+            return redirect("dashboard:catalogue-product-import")
         if not report.committed:
             # the database changed since the preview: the file has to be sent
             # again, after the corrections
