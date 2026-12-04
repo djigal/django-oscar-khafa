@@ -1,4 +1,5 @@
 import csv
+import datetime
 import io
 import shutil
 import tempfile
@@ -12,6 +13,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from oscar.core.loading import get_model
 from oscar.test.factories import (
@@ -491,6 +493,28 @@ class ProductCsvImporterTest(ImporterTestCase):
             [("SKU-1", D("10.00")), ("SKU-2", D("13.00"))],
         )
 
+    def test_datetime_attributes_keep_their_seconds(self):
+        ProductAttributeFactory(
+            product_class=self.book_class,
+            name="release_at",
+            code="release_at",
+            type="datetime",
+        )
+        value = timezone.make_aware(datetime.datetime(2026, 5, 1, 10, 15, 42))
+        product = create_product(
+            upc="111",
+            title="Snow Crash",
+            product_class="Book",
+            attributes={"release_at": value},
+        )
+        product.categories.add(Category.add_root(name="Books"))
+
+        report = self.run_import(self.export_rows(product))
+
+        self.assertImported(report, updated=1)
+        product = Product.objects.get(pk=product.pk)
+        self.assertEqual(product.attr.release_at, value)
+
     def test_round_trip_of_a_parent_and_its_variants(self):
         clothing = ProductClassFactory(name="Clothing")
         ProductAttributeFactory(product_class=clothing, code="size", type="text")
@@ -968,19 +992,30 @@ class ProductCsvImporterTest(ImporterTestCase):
             [(3, '"attr:pages" differs from line 2: ignored.')],
         )
 
-    def test_a_new_sku_renames_the_only_record_of_its_partner(self):
+    def test_a_new_sku_adds_a_record_with_a_warning(self):
         product = create_product(
-            upc="111", partner_name="Book partner", partner_sku="OLD", price=D("1")
+            upc="111", partner_name="Book partner", partner_sku="000123", price=D("1")
         )
 
+        # "000123" whose leading zeros Excel dropped: never renamed
         report = self.run_import(
-            [{"upc": "111", "partner": "Book partner", "partner_sku": "NEW"}]
+            [
+                {
+                    "upc": "111",
+                    "partner": "Book partner",
+                    "partner_sku": "123",
+                    "price": "2",
+                }
+            ]
         )
 
         self.assertImported(report, updated=1)
         self.assertEqual(
-            list(product.stockrecords.values_list("partner_sku", flat=True)), ["NEW"]
+            sorted(product.stockrecords.values_list("partner_sku", "price")),
+            [("000123", D("1.00")), ("123", D("2.00"))],
         )
+        self.assertEqual(len(report.warnings), 1)
+        self.assertIn("000123", report.warnings[0].text)
 
     def test_a_second_sku_of_a_partner_adds_a_record(self):
         product = create_product(
@@ -1199,7 +1234,7 @@ class ProductCsvImporterTest(ImporterTestCase):
         self.assertFalse(product.product_options.exists())
 
     def test_a_utf8_file_without_bom_with_a_bad_byte_is_refused(self):
-        content = "upc;title;product_class\r\nZ;Café;Book\r\n".encode() + (
+        content = "upc;title;product_class\r\nZ;Café élégant;Book\r\n".encode() + (
             b"Y;bad\x92;Book\r\n"
         )
 
@@ -1208,6 +1243,78 @@ class ProductCsvImporterTest(ImporterTestCase):
         self.assertEqual([error.line for error in report.errors], [0])
         self.assertIn("UTF-8", report.errors[0].text)
         self.assertFalse(Product.objects.exists())
+
+    def test_french_typography_in_windows_1252_is_read(self):
+        # "é", then a no-break space and "»": bytes that look like UTF-8
+        report = self.run_import(
+            [book(title="Thé à la menthe", description="«\u00a0Thé\u00a0»")],
+            encoding="cp1252",
+        )
+
+        self.assertImported(report, created=1)
+        self.assertEqual(Product.objects.get().description, "«\u00a0Thé\u00a0»")
+
+    def test_skus_turned_into_numbers_by_excel_are_refused(self):
+        report = self.run_import([book(partner_sku="3,76E+12")])
+
+        self.assertEqual([error.line for error in report.errors], [2])
+
+    def test_a_name_shared_by_two_partners_is_an_error(self):
+        Partner.objects.create(name="Book partner")
+
+        report = self.run_import([book()])
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("Book partner", report.errors[0].text)
+        self.assertFalse(Product.objects.exists())
+
+    def test_text_cells_keep_their_spaces_and_line_breaks(self):
+        ProductAttributeFactory(
+            product_class=self.book_class, code="notes", type="richtext"
+        )
+        ProductAttributeFactory(
+            product_class=self.book_class, code="pages", type="integer"
+        )
+
+        report = self.run_import(
+            [
+                book(
+                    title="  Snow Crash ",
+                    description="  <p>Hi</p>\n",
+                    **{"attr:notes": "<p>A</p>\n", "attr:pages": " 320 "},
+                )
+            ]
+        )
+
+        self.assertImported(report, created=1)
+        product = Product.objects.get()
+        self.assertEqual(product.title, "Snow Crash")
+        self.assertEqual(product.description, "  <p>Hi</p>\n")
+        self.assertEqual(product.attr.notes, "<p>A</p>\n")
+        self.assertEqual(product.attr.pages, 320)
+
+    def test_a_recommendation_listed_twice_keeps_its_first_place(self):
+        create_product(upc="A", title="A")
+        create_product(upc="B", title="B")
+
+        report = self.run_import([book(recommended_products="A | B | A")])
+
+        self.assertImported(report, created=1)
+        product = Product.objects.get(upc="111")
+        self.assertEqual(
+            [p.upc for p in product.sorted_recommended_products], ["A", "B"]
+        )
+
+    def test_an_unreadable_record_gives_its_spreadsheet_row(self):
+        def reader(*args, **kwargs):
+            yield ["upc", "title", "description"]
+            yield ["111", "Snow Crash", "one\ntwo\nthree"]
+            raise csv.Error("field larger than field limit")
+
+        with mock.patch("apps.dashboard.catalogue.importers.csv.reader", reader):
+            report = self.run_import(b"upc;title\n")
+
+        self.assertEqual([error.line for error in report.errors], [3])
 
     def test_alerts_are_sent_even_if_the_index_fails(self):
         product = create_product(

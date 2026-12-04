@@ -102,10 +102,11 @@ PRODUCT_COLUMNS = (
     "meta_description",
     "description",
 )
-# "é" in UTF-8 ("\xc3\xa9"): a file holding such sequences is UTF-8 with a bad
-# byte, not Windows-1252 (where they would read "Ã©")
-UTF8_SEQUENCE_RE = re.compile(rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}")
 ID_RE = re.compile(r"^[0-9]+$")
+# free text, kept as written (spaces, line breaks); the attributes are
+# stripped by attribute_value(), except text ones
+UNSTRIPPED_COLUMNS = {"description", "meta_description"}
+
 # columns that write on the product row itself (set_product_fields)
 PRODUCT_FIELD_COLUMNS = set(PRODUCT_COLUMNS) - {
     "categories",
@@ -209,14 +210,25 @@ def is_id(value):
     return bool(ID_RE.match(value))
 
 
+def looks_like_utf8(content):
+    """A file that does not decode as UTF-8 is UTF-8 with a few bad bytes
+    when its valid non-ASCII characters outnumber them: read as Windows-1252,
+    every accent would be saved garbled ("é" -> "Ã©"). In a Windows-1252
+    file, most accents are invalid UTF-8; a few byte runs may look valid
+    ("é" + no-break space + "»"), never most of them."""
+    text = content.decode("utf-8", errors="replace")
+    invalid = text.count("\ufffd")
+    valid = sum(1 for char in text if ord(char) > 127) - invalid
+    return valid > invalid
+
+
 def decode(content):
     """Raises UnicodeDecodeError when the file is in neither encoding, or
-    starts with the UTF-8 BOM (the export) but is not UTF-8: read as
-    Windows-1252, every accent would be saved garbled ("é" -> "Ã©")."""
+    is UTF-8 with bad bytes (the BOM of the export, or looks_like_utf8)."""
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
-        if content.startswith(codecs.BOM_UTF8) or UTF8_SEQUENCE_RE.search(content):
+        if content.startswith(codecs.BOM_UTF8) or looks_like_utf8(content):
             raise
         # Excel saves "CSV (point-virgule)" in Windows-1252
         return content.decode("cp1252")
@@ -278,7 +290,7 @@ class ProductCsvImporter:
         try:
             text = decode(content)
         except UnicodeDecodeError as error:
-            if content.startswith(codecs.BOM_UTF8) or UTF8_SEQUENCE_RE.search(content):
+            if content.startswith(codecs.BOM_UTF8) or looks_like_utf8(content):
                 report.error(
                     0,
                     "",
@@ -327,9 +339,11 @@ class ProductCsvImporter:
         )
 
         groups = {}
+        next_line = 2  # spreadsheet row of the next record
         try:
             for index, cells in enumerate(reader):
                 line = index + 2
+                next_line = line + 1
                 if line - 1 > MAX_ROWS:
                     report.error(
                         0, "", _("The file has more than %d lines.") % MAX_ROWS
@@ -358,7 +372,12 @@ class ProductCsvImporter:
                 # missing cell is an empty one, for every column alike
                 cells = cells + [""] * (len(header) - len(cells))
                 row = {
-                    name: unneutralise(cell.strip())
+                    name: unneutralise(
+                        cell
+                        if name in UNSTRIPPED_COLUMNS
+                        or name.startswith(ATTRIBUTE_PREFIX)
+                        else cell.strip()
+                    )
                     for name, cell in zip(header, cells)
                     if name
                 }
@@ -366,7 +385,9 @@ class ProductCsvImporter:
                 key = self.row_key(row, line)
                 groups.setdefault(key, ProductRows(key, [])).rows.append((line, row))
         except csv.Error as error:
-            report.error(reader.line_num, "", _("Unreadable CSV file: %s") % error)
+            # reader.line_num counts the lines of the file, which a cell
+            # with line breaks spans
+            report.error(next_line, "", _("Unreadable CSV file: %s") % error)
             return []
 
         for group in groups.values():
@@ -377,7 +398,11 @@ class ProductCsvImporter:
         """Excel shows a long numeric UPC as "9,78123E+12" and saves the CSV
         that way, unless the column is formatted as text: such a UPC would
         match nothing, and the product would be created again."""
-        references = [row.get("upc", ""), row.get("parent_upc", "")]
+        references = [
+            row.get("upc", ""),
+            row.get("parent_upc", ""),
+            row.get("partner_sku", ""),
+        ]
         references += split_multi(row.get("recommended_products", ""))
         for reference in references:
             if SCIENTIFIC_NOTATION_RE.match(reference):
@@ -698,14 +723,31 @@ class ProductCsvImporter:
         if row.get("title") in inherited:
             product.title = ""  # keeps following the parent's title
 
+    @staticmethod
+    def by_name(model, name, cache, unknown):
+        """The only ``model`` named ``name``: Oscar does not make the names of
+        partners, product classes and options unique."""
+        if name not in cache:
+            cache[name] = list(model.objects.filter(name=name)[:2])
+        found = cache[name]
+        if not found:
+            raise RowError(unknown % name)
+        if len(found) > 1:
+            raise RowError(
+                _('Several %(model)s are named "%(name)s".')
+                % {"model": model._meta.verbose_name_plural, "name": name}
+            )
+        return found[0]
+
     def product_class(self, name):
         if not name:
             return None
-        if name not in self._product_classes:
-            self._product_classes[name] = ProductClass.objects.filter(name=name).first()
-        if self._product_classes[name] is None:
-            raise RowError(_('Unknown product class "%s".') % name)
-        return self._product_classes[name]
+        return self.by_name(
+            ProductClass,
+            name,
+            self._product_classes,
+            _('Unknown product class "%s".'),
+        )
 
     def parent(self, row):
         """The parent by its UPC, or by its id when it has none (like the
@@ -777,11 +819,12 @@ class ProductCsvImporter:
         )
 
     def attribute_value(self, attribute, value):
-        if value == "":
+        if value.strip() == "":
             return None
         code = attribute.code
         if attribute.type in (attribute.TEXT, attribute.RICHTEXT):
             return value
+        value = value.strip()
         if attribute.type == attribute.INTEGER:
             return self.integer(value, code)
         if attribute.type == attribute.FLOAT:
@@ -858,11 +901,9 @@ class ProductCsvImporter:
             return
         options = []
         for name in names:
-            if name not in self._options:
-                self._options[name] = Option.objects.filter(name=name).first()
-            if self._options[name] is None:
-                raise RowError(_('Unknown option "%s".') % name)
-            options.append(self._options[name])
+            options.append(
+                self.by_name(Option, name, self._options, _('Unknown option "%s".'))
+            )
         product.product_options.set(options)
 
     def set_stockrecords(self, product, group):
@@ -896,23 +937,23 @@ class ProductCsvImporter:
                 raise RowError(_("A parent product can't have stockrecords."))
             lines.append((line, row, self.partner(name)))
 
-        records = self.match_stockrecords(product, lines, by_sku)
+        records = self.match_stockrecords(product, group, lines, by_sku)
         for (_line, row, partner), record in zip(lines, records):
             self.set_stockrecord(product, partner, row, record)
 
-    @staticmethod
-    def match_stockrecords(product, lines, by_sku):
-        """The stock record of each line, None for a new one. By SKU first;
-        a line whose SKU is new takes the record of its partner that no other
-        line matches, when there is exactly one (its SKU changed)."""
+    def match_stockrecords(self, product, group, lines, by_sku):
+        """The stock record of each line, None for a new one: by partner, or
+        by partner and SKU. A SKU found nowhere makes a new record, never
+        renames one (a SKU whose leading zeros Excel dropped would be renamed
+        for good): the preview shows it next to the partner's other SKUs."""
         existing = list(product.stockrecords.all()) if product.pk else []
-        if not by_sku:
-            by_partner = {}
-            for record in existing:
-                by_partner.setdefault(record.partner_id, []).append(record)
-            records = []
-            for _line, _row, partner in lines:
-                candidates = by_partner.get(partner.pk, [])
+        by_partner = {}
+        for record in existing:
+            by_partner.setdefault(record.partner_id, []).append(record)
+        records = []
+        for line, row, partner in lines:
+            candidates = by_partner.get(partner.pk, [])
+            if not by_sku:
                 if len(candidates) > 1:
                     raise RowError(
                         _(
@@ -922,31 +963,26 @@ class ProductCsvImporter:
                         % partner.name
                     )
                 records.append(candidates[0] if candidates else None)
-            return records
-        records = [
-            next(
-                (
-                    record
-                    for record in existing
-                    if record.partner_id == partner.pk
-                    and record.partner_sku == row["partner_sku"]
-                ),
-                None,
-            )
-            for _line, row, partner in lines
-        ]
-        claimed = {record.pk for record in records if record is not None}
-        for index, (_line, _row, partner) in enumerate(lines):
-            if records[index] is not None:
                 continue
-            free = [
-                record
-                for record in existing
-                if record.partner_id == partner.pk and record.pk not in claimed
-            ]
-            if len(free) == 1:
-                records[index] = free[0]
-                claimed.add(free[0].pk)
+            record = next(
+                (r for r in candidates if r.partner_sku == row["partner_sku"]), None
+            )
+            if record is None and candidates:
+                self.report.warning(
+                    line,
+                    group.label,
+                    _(
+                        'New stock record "%(sku)s" of partner "%(partner)s", '
+                        "next to %(others)s: change the SKU of an existing "
+                        "one in the dashboard."
+                    )
+                    % {
+                        "sku": row["partner_sku"],
+                        "partner": partner.name,
+                        "others": ", ".join(r.partner_sku for r in candidates),
+                    },
+                )
+            records.append(record)
         return records
 
     def set_only_stockrecord(self, product, group):
@@ -969,11 +1005,7 @@ class ProductCsvImporter:
         self.set_stockrecord(product, records[0].partner, group.first, records[0])
 
     def partner(self, name):
-        if name not in self._partners:
-            self._partners[name] = Partner.objects.filter(name=name).first()
-        if self._partners[name] is None:
-            raise RowError(_('Unknown partner "%s".') % name)
-        return self._partners[name]
+        return self.by_name(Partner, name, self._partners, _('Unknown partner "%s".'))
 
     def set_stockrecord(self, product, partner, row, record):
         if record is None:
@@ -1060,7 +1092,10 @@ class ProductCsvImporter:
     def set_recommended_products(self, group):
         product = group.product
         references = split_multi(group.first["recommended_products"])
-        recommended = [self.recommended(reference) for reference in references]
+        # dict: a product listed twice keeps its first place
+        recommended = list(
+            dict.fromkeys(self.recommended(reference) for reference in references)
+        )
         ProductRecommendation.objects.filter(primary=product).delete()
         # the first of the file is shown first (higher ranking)
         for ranking, recommendation in enumerate(reversed(recommended)):

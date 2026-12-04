@@ -162,7 +162,7 @@ class ProductCsvExportTest(TestCase):
         self.assertEqual(row["low_stock_threshold"], "2")
         self.assertEqual(row["recommended_products"], "222")
         self.assertEqual(row["product_options"], "Gift wrap")
-        self.assertRegex(row["date_created"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertRegex(row["date_created"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
     def test_exports_all_images_in_display_order(self):
         product = create_product(upc="111", price=D("1"))

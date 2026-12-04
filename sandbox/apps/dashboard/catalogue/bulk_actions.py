@@ -37,7 +37,8 @@ def neutralise(value):
 
 
 def format_datetime(value):
-    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M") if value else ""
+    # with the seconds: the import writes the attributes back as read
+    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S") if value else ""
 
 
 def blank_if_none(value):
