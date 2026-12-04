@@ -1,4 +1,6 @@
 # French labels of the khafa dashboard overrides (apps/dashboard/)
+# Labels that Oscar already translates (Products, Cancel, Line, ...) are not
+# repeated here.
 msgid ""
 msgstr ""
 "Language: fr\n"
@@ -9,3 +11,294 @@ msgstr ""
 
 msgid "Export products (CSV)"
 msgstr "Exporter les produits (CSV)"
+
+# Product import: page (templates/oscar/dashboard/catalogue/product_import*.html)
+msgid "Import products (CSV)"
+msgstr "Importer des produits (CSV)"
+
+msgid "The file has errors"
+msgstr "Le fichier contient des erreurs"
+
+msgid "%(created)s product(s) to create, %(updated)s to update."
+msgstr "%(created)s produit(s) à créer, %(updated)s à mettre à jour."
+
+msgid "Nothing has been imported. Fix these lines and send the file again:"
+msgstr "Rien n'a été importé. Corrigez ces lignes et renvoyez le fichier :"
+
+msgid "Line %(line)s"
+msgstr "Ligne %(line)s"
+
+msgid "Importing..."
+msgstr "Import en cours..."
+
+msgid "Confirm the import"
+msgstr "Confirmer l'import"
+
+msgid "Send a CSV file"
+msgstr "Envoyer un fichier CSV"
+
+msgid "Checking..."
+msgstr "Vérification..."
+
+msgid "Check the file"
+msgstr "Vérifier le fichier"
+
+msgid ""
+"Missing columns leave the products as they are; an empty cell clears an "
+"optional field. Categories that do not exist are created; product classes, "
+"partners and options must exist. Only images already on this site's media "
+"are attached. The id, dates, rating and allocated stock are not imported."
+msgstr ""
+"Une colonne absente laisse les produits tels quels ; une cellule vide efface "
+"un champ facultatif. Les catégories manquantes sont créées ; les classes de "
+"produit, partenaires et options doivent exister. Seules les images déjà "
+"présentes dans les médias du site sont rattachées. L'id, les dates, la note "
+"et le stock réservé ne sont pas importés."
+
+# Oscar leaves these two untranslated
+msgid "choose action"
+msgstr "choisir une action"
+
+msgid "Processing..."
+msgstr "Traitement..."
+
+# Product import: form and view (catalogue/forms.py, catalogue/views.py)
+msgid "CSV file"
+msgstr "Fichier CSV"
+
+msgid ""
+"The format of the CSV export: products are matched by UPC (or id without "
+"UPC), updated when they exist, created otherwise."
+msgstr ""
+"Le format de l'export CSV : les produits sont reconnus par leur UPC (ou leur "
+"id sans UPC), mis à jour s'ils existent, créés sinon."
+
+msgid "The file is larger than %s."
+msgstr "Le fichier dépasse %s."
+
+msgid "This import has expired: send the file again."
+msgstr "Cet import a expiré : renvoyez le fichier."
+
+msgid "Import done: %(created)d created, %(updated)d updated."
+msgstr "Import terminé : %(created)d créé(s), %(updated)d mis à jour."
+
+# Product import: messages of the report (catalogue/importers.py)
+msgid "The file is larger than 5 MB."
+msgstr "Le fichier dépasse 5 Mo."
+
+msgid "The file is empty."
+msgstr "Le fichier est vide."
+
+msgid "Unreadable CSV file: %s"
+msgstr "Fichier CSV illisible : %s"
+
+msgid "The file needs a \"upc\" or an \"id\" column."
+msgstr "Le fichier doit avoir une colonne « upc » ou « id »."
+
+msgid "Unknown column, ignored."
+msgstr "Colonne inconnue, ignorée."
+
+msgid "The file has more than %d lines."
+msgstr "Le fichier dépasse %d lignes."
+
+msgid "\"%(column)s\" differs from line %(line)d: ignored."
+msgstr "« %(column)s » diffère de la ligne %(line)d : ignoré."
+
+msgid "\"id\" must be a number."
+msgstr "« id » doit être un nombre."
+
+msgid ""
+"Product %(id)s has the UPC %(upc)s in the database, but none in the file: "
+"fill the UPC in, or empty the id to create a new product."
+msgstr ""
+"Le produit %(id)s a l'UPC %(upc)s en base, mais aucun dans le fichier : "
+"renseignez l'UPC, ou videz l'id pour créer un nouveau produit."
+
+msgid "Unknown structure \"%s\" (standalone, parent or child)."
+msgstr "Structure « %s » inconnue (standalone, parent ou child)."
+
+msgid "Unknown product class \"%s\"."
+msgstr "Classe de produit « %s » inconnue."
+
+msgid "The parent %s has an error."
+msgstr "Le parent %s est en erreur."
+
+msgid "Unknown parent \"%s\"."
+msgstr "Parent « %s » inconnu."
+
+msgid "The product class has no attribute \"%s\"."
+msgstr "La classe de produit n'a pas d'attribut « %s »."
+
+msgid "Attribute \"%s\" is not imported (file, image or entity)."
+msgstr "L'attribut « %s » n'est pas importé (fichier, image ou entité)."
+
+msgid "\"%s\" must be a number."
+msgstr "« %s » doit être un nombre."
+
+msgid "\"%s\" must be a date (YYYY-MM-DD)."
+msgstr "« %s » doit être une date (AAAA-MM-JJ)."
+
+msgid "\"%(label)s\" is not an option of \"%(code)s\"."
+msgstr "« %(label)s » n'est pas une option de « %(code)s »."
+
+msgid "A child product can't have a category assigned."
+msgstr "Une variante ne peut pas avoir de catégorie."
+
+msgid "A child product can't have options."
+msgstr "Une variante ne peut pas avoir d'options."
+
+msgid "Unknown option \"%s\"."
+msgstr "Option « %s » inconnue."
+
+msgid "Stock columns without a partner: ignored."
+msgstr "Colonnes de stock sans partenaire : ignorées."
+
+msgid "A parent product can't have stockrecords."
+msgstr "Un produit parent ne peut pas avoir de stock."
+
+msgid "Unknown partner \"%s\"."
+msgstr "Partenaire « %s » inconnu."
+
+msgid "Not one of this site's product images, ignored: %s"
+msgstr "Pas une image produit de ce site, ignorée : %s"
+
+msgid "Image already used by another product, ignored: %s"
+msgstr "Image déjà utilisée par un autre produit, ignorée : %s"
+
+msgid "The recommended product %s has an error."
+msgstr "Le produit recommandé %s est en erreur."
+
+msgid "Unknown recommended product \"%s\"."
+msgstr "Produit recommandé « %s » inconnu."
+
+msgid "\"%s\" must be 1 or 0."
+msgstr "« %s » doit valoir 1 ou 0."
+
+msgid "\"%s\" must be a whole number."
+msgstr "« %s » doit être un nombre entier."
+
+msgid "\"%s\" must be a date and time (YYYY-MM-DD HH:MM)."
+msgstr "« %s » doit être une date et une heure (AAAA-MM-JJ HH:MM)."
+
+msgid "Unrecognised encoding: send a UTF-8 or Windows-1252 CSV."
+msgstr "Encodage non reconnu : envoyez un CSV en UTF-8 ou en Windows-1252."
+
+msgid "A child product takes the class of its parent, not \"%s\"."
+msgstr "Une variante prend la classe de son parent, pas « %s »."
+
+msgid ""
+"Add a \"partner\" column: the stock columns can only go without it to a "
+"product with exactly one stock record."
+msgstr ""
+"Ajoutez une colonne « partner » : sans elle, les colonnes de stock ne "
+"s'appliquent qu'à un produit qui a un seul stock."
+
+msgid ""
+"\"%s\" was turned into a number by Excel: format the UPC columns as text and "
+"export again."
+msgstr ""
+"« %s » a été transformé en nombre par Excel : formatez les colonnes d'UPC en "
+"texte et exportez à nouveau."
+
+msgid "UPC given to product %(id)s (\"%(title)s\"), which had none."
+msgstr "UPC donné au produit %(id)s (« %(title)s »), qui n'en avait pas."
+
+msgid ""
+"In Excel, format the upc, parent_upc, partner_sku and recommended_products "
+"columns as text before editing: otherwise Excel turns long UPCs and SKUs into "
+"numbers and drops their leading zeros, and the products or stock records "
+"would be created again."
+msgstr ""
+"Dans Excel, formatez les colonnes upc, parent_upc, partner_sku et "
+"recommended_products en texte avant de modifier : sinon Excel transforme les "
+"longs UPC et SKU en nombres et supprime leurs zéros en tête, et les produits "
+"ou les stocks seraient créés une seconde fois."
+
+msgid ""
+"This line has %(cells)d cells, the header %(columns)d: a \"%(delimiter)s\" "
+"outside quotes?"
+msgstr ""
+"Cette ligne a %(cells)d cellules, l'en-tête %(columns)d : un « %(delimiter)s » "
+"hors guillemets ?"
+
+msgid ""
+"\"%(column)s\" differs from line %(line)d: add a \"partner\" column to give a "
+"stock record per line."
+msgstr ""
+"« %(column)s » diffère de la ligne %(line)d : ajoutez une colonne « partner » "
+"pour donner un stock par ligne."
+
+msgid "Partner \"%(partner)s\" on lines %(first)d and %(line)d."
+msgstr "Partenaire « %(partner)s » sur les lignes %(first)d et %(line)d."
+
+msgid "Empty category name in \"%s\"."
+msgstr "Nom de catégorie vide dans « %s »."
+
+msgid ""
+"Same product as line %(line)d (id %(id)s): give all the lines of a product "
+"the same UPC."
+msgstr ""
+"Même produit que la ligne %(line)d (id %(id)s) : donnez le même UPC à toutes "
+"les lignes d'un produit."
+
+msgid "This product has variants: it must stay a parent."
+msgstr "Ce produit a des variantes : il doit rester un parent."
+
+msgid "The file is in UTF-8, except byte %d: save it again in UTF-8."
+msgstr "Le fichier est en UTF-8, sauf l'octet %d : enregistrez-le à nouveau en UTF-8."
+
+msgid ""
+"New product, although id %(id)s is \"%(title)s\" with the UPC %(upc)s: check "
+"the UPC if it is that product."
+msgstr ""
+"Nouveau produit, alors que l'id %(id)s est « %(title)s », d'UPC %(upc)s : "
+"vérifiez l'UPC s'il s'agit de ce produit."
+
+msgid ""
+"The product has several stock records of partner \"%s\": add a "
+"\"partner_sku\" column to choose one."
+msgstr ""
+"Le produit a plusieurs stocks chez le partenaire « %s » : ajoutez une colonne "
+"« partner_sku » pour choisir."
+
+msgid ""
+"A new stock record of partner \"%s\" needs a SKU: add a \"partner_sku\" "
+"column."
+msgstr ""
+"Un nouveau stock du partenaire « %s » a besoin d'un SKU : ajoutez une colonne "
+"« partner_sku »."
+
+msgid "A new stock record of partner \"%s\" needs a SKU."
+msgstr "Un nouveau stock du partenaire « %s » a besoin d'un SKU."
+
+msgid ""
+"The file could not be kept until the confirmation: try again, or send a "
+"smaller file."
+msgstr ""
+"Le fichier n'a pas pu être conservé jusqu'à la confirmation : réessayez, ou "
+"envoyez un fichier plus petit."
+
+msgid "Several %(model)s are named \"%(name)s\"."
+msgstr "Plusieurs %(model)s s'appellent « %(name)s »."
+
+msgid ""
+"New stock record \"%(sku)s\" of partner \"%(partner)s\", next to %(others)s: "
+"change the SKU of an existing one in the dashboard."
+msgstr ""
+"Nouveau stock « %(sku)s » du partenaire « %(partner)s », à côté de "
+"%(others)s : pour changer le SKU d'un stock existant, passez par le tableau "
+"de bord."
+
+msgid ""
+"SKU \"%(sku)s\" differs from the one of the stock record, \"%(current)s\": "
+"change it in the dashboard."
+msgstr ""
+"Le SKU « %(sku)s » diffère de celui du stock, « %(current)s » : changez-le "
+"dans le tableau de bord."
+
+msgid ""
+"An unexpected error stopped the import: nothing was imported. Send the file "
+"again; if it fails again, tell the site administrator."
+msgstr ""
+"Une erreur inattendue a arrêté l'import : rien n'a été importé. Renvoyez le "
+"fichier ; si l'erreur se reproduit, prévenez l'administrateur du site."

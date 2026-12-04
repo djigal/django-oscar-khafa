@@ -16,6 +16,7 @@ partner_product_visibility_q = get_class(
 Category = get_model("catalogue", "Category")
 Product = get_model("catalogue", "Product")
 ProductAttributeValue = get_model("catalogue", "ProductAttributeValue")
+ProductRecommendation = get_model("catalogue", "ProductRecommendation")
 StockRecord = get_model("partner", "StockRecord")
 
 # Excel (and LibreOffice) run a cell starting with one of these as a formula:
@@ -36,7 +37,8 @@ def neutralise(value):
 
 
 def format_datetime(value):
-    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M") if value else ""
+    # with the seconds: the import writes the attributes back as read
+    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S") if value else ""
 
 
 def blank_if_none(value):
@@ -68,6 +70,7 @@ class ExportProductsCsvAction(BulkAction):
         "code",
         "structure",
         "parent_upc",
+        "parent_id",
         "title",
         "slug",
         "product_class",
@@ -126,7 +129,13 @@ class ExportProductsCsvAction(BulkAction):
                 "categories",
                 "images",
                 "product_options",
-                "recommended_products",
+                # by ranking, which the import reads back from the order
+                Prefetch(
+                    "primary_recommendations",
+                    queryset=ProductRecommendation.objects.select_related(
+                        "recommendation"
+                    ).order_by("-ranking", "pk"),
+                ),
             )
             .order_by("parent__title", "parent_id", "title", "pk")
         )
@@ -164,6 +173,10 @@ class ExportProductsCsvAction(BulkAction):
             "code": product.code or "",
             "structure": product.structure,
             "parent_upc": (product.parent.upc or "") if product.parent else "",
+            # the import finds a parent without UPC by its id
+            "parent_id": (
+                product.parent_id if product.parent and not product.parent.upc else ""
+            ),
             "title": product.get_title(),
             "slug": product.slug,
             "product_class": product_class.name if product_class else "",
@@ -184,8 +197,10 @@ class ExportProductsCsvAction(BulkAction):
                 option.name for option in product.product_options.all()
             ),
             "recommended_products": MULTI_SEPARATOR.join(
-                recommended.upc or str(recommended.pk)
-                for recommended in product.recommended_products.all()
+                # "#42": the id of a product without UPC, never taken for
+                # the UPC "42" by the import
+                link.recommendation.upc or f"#{link.recommendation.pk}"
+                for link in product.primary_recommendations.all()
             ),
             "meta_title": product.meta_title or "",
             "meta_description": product.meta_description or "",
