@@ -117,7 +117,7 @@
                     {% csrf_token %}
                     {% include "oscar/dashboard/partials/form_fields.html" with form=form %}
                     <p class="text-muted small">
-                        {% blocktrans %}Missing columns leave the products as they are; an empty cell clears an optional field. Categories that do not exist are created; product classes, partners and options must exist. Only images already on this site's media are attached. The id, dates, rating and allocated stock are not imported.{% endblocktrans %}
+                        {% blocktrans %}Missing columns leave the products as they are; an empty cell clears an optional field. Categories that do not exist are created (with the permission to add categories); product classes, partners and options must exist. Only images already on this site's media are attached. The id, dates, rating and allocated stock are not imported.{% endblocktrans %}
                     </p>
                     <p class="text-muted small">
                         {% blocktrans %}In Excel, format the upc, parent_upc, partner_sku and recommended_products columns as text before editing: otherwise Excel turns long UPCs and SKUs into numbers and drops their leading zeros, and the products or stock records would be created again.{% endblocktrans %}

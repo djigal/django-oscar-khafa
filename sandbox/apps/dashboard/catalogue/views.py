@@ -36,6 +36,11 @@ class ProductImportView(FormView):
     def cache_key(token):
         return f"dashboard:product-import:{token}"
 
+    def importer(self):
+        return ProductCsvImporter(
+            can_create_categories=self.request.user.has_perm("catalogue.add_category")
+        )
+
     def post(self, request, *args, **kwargs):
         if "token" in request.POST:
             return self.confirm(request.POST["token"])
@@ -44,7 +49,7 @@ class ProductImportView(FormView):
     def form_valid(self, form):
         upload = form.cleaned_data["file"]
         content = upload.read()
-        report = ProductCsvImporter().run(content, dry_run=True)
+        report = self.importer().run(content, dry_run=True)
         token = None
         if report.is_valid:
             token = uuid.uuid4().hex
@@ -88,7 +93,7 @@ class ProductImportView(FormView):
             return redirect("dashboard:catalogue-product-import")
 
         try:
-            report = ProductCsvImporter().run(pending["content"], dry_run=False)
+            report = self.importer().run(pending["content"], dry_run=False)
         except Exception:  # pylint: disable=broad-exception-caught
             # run() rolled its transaction back: nothing was imported, and the
             # token is gone, so say it instead of a bare 500
