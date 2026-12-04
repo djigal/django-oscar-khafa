@@ -252,6 +252,29 @@ class ProductCsvImporterTest(ImporterTestCase):
         books.refresh_from_db()
         self.assertEqual(books.get_children().get().name, "Fiction")
 
+    def test_without_the_permission_existing_categories_only(self):
+        fiction = Category.add_root(name="Books").add_child(name="Fiction")
+
+        report = ProductCsvImporter(can_create_categories=False).run(
+            make_csv([book(categories="Books > Fiction")]), dry_run=False
+        )
+
+        self.assertImported(report, created=1)
+        product = Product.objects.get(upc="111")
+        self.assertEqual(list(product.categories.all()), [fiction])
+
+    def test_without_the_permission_a_missing_category_is_an_error(self):
+        Category.add_root(name="Books")
+
+        report = ProductCsvImporter(can_create_categories=False).run(
+            make_csv([book(categories="Books > Fiction")]), dry_run=False
+        )
+
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("Books > Fiction", str(report.errors[0].text))
+        self.assertEqual(Category.objects.count(), 1)
+        self.assertFalse(Product.objects.exists())
+
     def test_categories_are_replaced(self):
         product = create_product(upc="111", product_class="Book")
         product.categories.add(Category.add_root(name="Old"))
@@ -1673,6 +1696,35 @@ class ProductImportViewTest(ImporterTestCase):
     def test_the_button_without_products(self):
         response = self.client.get(self.list_url)
         self.assertContains(response, 'id="product-import-button"')
+
+    def test_staff_without_add_category_cannot_create_categories(self):
+        user = User.objects.create_user(
+            "editor", "editor@example.com", "pw", is_staff=True
+        )
+        user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="catalogue",
+                codename__in=["view_product", "add_product", "change_product"],
+            )
+        )
+        self.client.force_login(user)
+
+        response = self.upload([book(categories="New category")])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["token"])
+        self.assertContains(response, "New category")
+        self.assertFalse(Category.objects.exists())
+
+        user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="catalogue", codename="add_category"
+            )
+        )
+        user = User.objects.get(pk=user.pk)  # permissions cache
+        self.client.force_login(user)
+        response = self.upload([book(categories="New category")])
+        self.assertTrue(response.context["token"])
 
     def test_partner_users_cannot_import(self):
         partner_user = User.objects.create_user("partner", "p@example.com", "pw")

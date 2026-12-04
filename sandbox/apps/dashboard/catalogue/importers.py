@@ -240,7 +240,11 @@ def decode(content):
 class ProductCsvImporter:
     columns = set(ExportProductsCsvAction.columns)
 
-    def __init__(self):
+    def __init__(self, can_create_categories=True):
+        # False for a user without catalogue.add_category: the categories
+        # the file names must then exist (Oscar's category dashboard asks for
+        # that permission)
+        self.can_create_categories = can_create_categories
         self.report = ImportReport()
         self._partners = {}
         self._product_classes = {}
@@ -887,6 +891,9 @@ class ProductCsvImporter:
             parts = name.split(BREADCRUMB_SEPARATOR)
             if not all(part.strip() for part in parts) or name.endswith(">"):
                 raise RowError(_('Empty category name in "%s".') % name)
+            if not self.can_create_categories:
+                categories.append(self.existing_category(name, parts))
+                continue
             try:
                 categories.append(create_from_breadcrumbs(name, BREADCRUMB_SEPARATOR))
             except ValueError as error:
@@ -903,6 +910,28 @@ class ProductCsvImporter:
             if category.pk not in existing:
                 ProductCategory.objects.create(product=product, category=category)
                 existing.add(category.pk)
+
+    @staticmethod
+    def existing_category(name, parts):
+        """The category at the end of the path ``parts``, which must exist, as
+        create_from_breadcrumbs() finds it."""
+        categories = Category.objects.filter(depth=1)
+        category = None
+        for part in parts:
+            matches = list(categories.filter(name=part.strip())[:2])
+            if not matches:
+                raise RowError(
+                    _(
+                        'Unknown category "%s": creating a category needs the '
+                        "permission to add categories."
+                    )
+                    % name
+                )
+            if len(matches) > 1:
+                raise RowError(_('Several categories match "%s".') % name)
+            category = matches[0]
+            categories = category.get_children()
+        return category
 
     def set_product_options(self, product, row):
         if "product_options" not in row:
